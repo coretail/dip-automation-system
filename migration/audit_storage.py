@@ -14,6 +14,7 @@ Opsi: --bucket <name> (batasi), --sample <n> (jumlah contoh, default 20).
 from __future__ import annotations
 
 import argparse
+import json
 import os
 import sys
 from urllib.parse import unquote
@@ -100,6 +101,44 @@ def norm(path):
     return unquote(str(path)).replace("\\", "/").lstrip("/")
 
 
+def parse_public_bases(env_values: dict | None) -> dict[str, str]:
+    """Ekstrak peta ``{bucket_logis: base_url}`` dari nilai file env.
+
+    Jika ``R2_BUCKET_SUFFIX`` terisi (mis. ``-stg`` di staging), akhiran suffix
+    pada key ``R2_PUBLIC_BASES`` dilepas supaya ``parse_storage_url(...,
+    public_bases=...)`` mengembalikan nama bucket logis (cocok dengan nama
+    bucket Supabase dan ``PATH_COLUMNS``). Key ber-suffix fisik diutamakan bila
+    keduanya ada, konsisten dengan ``app/object_store.py``.
+    """
+    if not isinstance(env_values, dict):
+        return {}
+    raw_bases = (env_values.get("R2_PUBLIC_BASES") or "").strip()
+    if not raw_bases:
+        return {}
+    try:
+        data = json.loads(raw_bases)
+    except ValueError:
+        return {}
+    if not isinstance(data, dict):
+        return {}
+    suffix = (env_values.get("R2_BUCKET_SUFFIX") or "").strip().strip('"').strip("'")
+    logical_entries: dict[str, str] = {}
+    suffixed_entries: dict[str, str] = {}
+    for bucket, base in data.items():
+        if not bucket or not base:
+            continue
+        name = str(bucket).strip()
+        cleaned = str(base).strip().rstrip("/")
+        if not name or not cleaned:
+            continue
+        if suffix and name.endswith(suffix) and len(name) > len(suffix):
+            suffixed_entries[name[: -len(suffix)]] = cleaned
+        else:
+            logical_entries[name] = cleaned
+    logical_entries.update(suffixed_entries)
+    return logical_entries
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--env", choices=["prod", "staging"], default="prod")
@@ -110,12 +149,13 @@ def main():
     envfile = ".env" if args.env == "prod" else ".env.staging"
     if args.env == "staging":
         os.environ.setdefault("DIP_APP_ENV", "staging")
-    values = dotenv_values(envfile)
-    url = (values.get("SUPABASE_URL") or "").strip().strip('"')
-    key = (values.get("SUPABASE_SERVICE_ROLE_KEY") or "").strip().strip('"')
+    env_values = dotenv_values(envfile)
+    url = (env_values.get("SUPABASE_URL") or "").strip().strip('"')
+    key = (env_values.get("SUPABASE_SERVICE_ROLE_KEY") or "").strip().strip('"')
     if not url or not key:
         print(f"[audit] {envfile} tidak punya SUPABASE_URL/SERVICE_ROLE_KEY.")
         return 2
+    public_bases = parse_public_bases(env_values)
 
     from supabase import create_client
 
@@ -128,25 +168,25 @@ def main():
     skipped = []
     total_refs = 0
     for table, column in URL_COLUMNS:
-        values = fetch_column(client, table, column)
-        if values is None:
+        col_values = fetch_column(client, table, column)
+        if col_values is None:
             skipped.append(f"{table}.{column}")
             continue
-        for raw in values:
+        for raw in col_values:
             if not raw:
                 continue
             total_refs += 1
-            bucket, path = parse_storage_url(str(raw))
+            bucket, path = parse_storage_url(str(raw), public_bases=public_bases)
             if not bucket or not path:
                 broken_format.append((table, column, str(raw)[:90]))
                 continue
             refs.setdefault(bucket, {}).setdefault(norm(path), []).append(f"{table}.{column}")
     for table, column, bucket in PATH_COLUMNS:
-        values = fetch_column(client, table, column)
-        if values is None:
+        col_values = fetch_column(client, table, column)
+        if col_values is None:
             skipped.append(f"{table}.{column}")
             continue
-        for raw in values:
+        for raw in col_values:
             if not raw:
                 continue
             total_refs += 1
