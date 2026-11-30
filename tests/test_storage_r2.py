@@ -26,6 +26,7 @@ if hasattr(sys.stdout, "reconfigure"):
 
 from app import object_store  # noqa: E402
 from app.object_store import parse_storage_url  # noqa: E402
+from migration.audit_storage import parse_public_bases  # noqa: E402
 from migration.verify_r2_readiness import (  # noqa: E402
     parse_bases,
     physical,
@@ -448,6 +449,50 @@ def test_parse_bases_tolerant():
     print("[PASS] parse_bases toleran terhadap JSON rusak")
 
 
+# =====================================================================
+# Bagian 4: migration/audit_storage.py parse_public_bases (PR-4)
+# =====================================================================
+
+
+def test_audit_storage_parse_public_bases():
+    prod_bases = parse_public_bases({
+        "R2_PUBLIC_BASES": '{"raw-material-docs": "https://pub-rmd.r2.dev/"}',
+        "R2_BUCKET_SUFFIX": "",
+    })
+    assert prod_bases == {"raw-material-docs": "https://pub-rmd.r2.dev"}, prod_bases
+    assert parse_storage_url(
+        "https://pub-rmd.r2.dev/coa/file%201.pdf", public_bases=prod_bases
+    ) == ("raw-material-docs", "coa/file 1.pdf")
+
+    stg_bases = parse_public_bases({
+        "R2_PUBLIC_BASES": '{"raw-material-docs": "https://pub-prod.r2.dev", "raw-material-docs-stg": "https://pub-stg.r2.dev/"}',
+        "R2_BUCKET_SUFFIX": "-stg",
+    })
+    assert stg_bases == {"raw-material-docs": "https://pub-stg.r2.dev"}, stg_bases
+    assert parse_storage_url(
+        "https://pub-stg.r2.dev/products/p1/a.pdf", public_bases=stg_bases
+    ) == ("raw-material-docs", "products/p1/a.pdf")
+
+    for bad in (
+        None,
+        {},
+        {"R2_PUBLIC_BASES": "not-json"},
+        {"R2_PUBLIC_BASES": '["a"]'},
+    ):
+        assert parse_public_bases(bad) == {}, f"expected empty dict for {bad!r}"
+
+    with _isolated_object_store():
+        object_store._settings = lambda: (_ for _ in ()).throw(
+            AssertionError("should not load settings")
+        )
+        assert parse_storage_url(
+            "https://pub-rmd.r2.dev/coa/a.pdf", public_bases=prod_bases
+        ) == ("raw-material-docs", "coa/a.pdf")
+        assert parse_storage_url("https://unknown.example/a.pdf", public_bases={}) == (None, None)
+
+    print("[PASS] audit_storage.parse_public_bases normalisasi prod/staging & bebas _settings()")
+
+
 ALL_TESTS = [
     test_parse_storage_url_cases,
     test_object_store_r2_dispatch,
@@ -455,6 +500,7 @@ ALL_TESTS = [
     test_bucket_exists_false,
     test_physical_suffix,
     test_parse_bases_tolerant,
+    test_audit_storage_parse_public_bases,
 ]
 
 
