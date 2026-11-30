@@ -12,7 +12,7 @@
 - Staging: dari root repo, `python scripts/run_staging_8017.py`; launcher bind ke `127.0.0.1:8017`, tanpa reload.
 - Static check: `python scripts/check_undefined_names.py`; exit 0 bersih, 1 temuan blocking, 2 pyflakes tidak tersedia.
 - Hook: `git config core.hooksPath .githooks`; `.githooks/pre-push` menjalankan static check.
-- Unit/verification adalah skrip standalone: `python tests/test_parse_storage_url.py`, `python tests/test_object_store_r2.py`, dan skrip `verify_*.py`.
+- Unit/verification adalah skrip standalone: misalnya `python tests/test_storage_r2.py`, `python tests/test_tenant_guards.py`, dan skrip `verify_*.py` (lihat daftar 29 skrip pure-local CI di `README.md`). Pada mesin lokal yang memiliki `.env`, skrip unit yang meng-import `app.*` tanpa menyetel `DIP_APP_ENV` perlu dijalankan dengan mengisolasi `app.env_guard.find_dotenv_files = lambda: []` (mengikuti pola `scripts/check_static_rules.py`).
 - Tidak ada pytest config (`pytest.ini`, `pyproject.toml`, `setup.cfg`, `tox.ini`, `conftest.py`) yang ditemukan.
 - Jika `python` tidak ada di PATH, gunakan interpreter venv repo: `venv\Scripts\python.exe` di Windows atau `venv/bin/python` di Linux/macOS; `venv/` di-ignore Git.
 - E2E `e2e_*.py` membutuhkan server staging, kredensial env `STAGING_ADMIN_EMAIL`/`STAGING_ADMIN_PASSWORD`, dependency Playwright, dan menulis/cleanup data staging; bukan unit test. Nilai kredensial itu hanya ada di `LOGIN.md` di root repo (git-ignored, tidak pernah di-commit): baca dari sana saat runtime lalu export jadi env var di shell yang sama; jangan pernah menyalinnya ke `.py`, `.md`, `.env`, log, atau output apa pun.
@@ -21,7 +21,7 @@
 - Sumber kebenaran pipeline adalah `.github/workflows/ci.yml`, `.github/workflows/staging-e2e.yml`, `.github/workflows/dependency-audit.yml`, dan `.github/dependabot.yml`.
 - `ci.yml` berjalan pada `pull_request` dan `push` ke `main`. Job `quality` tidak memakai secret; env dummy level job berisi `SUPABASE_URL=https://ci.invalid.supabase.co`, `SUPABASE_KEY=ci-dummy-anon-key`, `SUPABASE_SERVICE_ROLE_KEY=ci-dummy-service-role-key`, dan `STORAGE_BACKEND=supabase`. `DIP_APP_ENV` **tidak boleh diset** di CI.
   - Langkah `quality`: `scripts/check_undefined_names.py`, `scripts/check_static_rules.py`, `compileall`, import terisolasi `app.main`, 29 skrip pure-local (27 `test_*.py` + 2 `verify_*.py`), `pip-audit`, dan Gitleaks. Audit dependency dan Gitleaks masih report-only pada fast CI.
-- `staging-e2e.yml` hanya memiliki `workflow_dispatch`; trigger `push` dinonaktifkan sampai diputuskan lain. Workflow memakai GitHub Environment `staging`, concurrency tunggal dengan `cancel-in-progress: false`, serta suite `all`, `smoke`, `upload`, `activity`, `notes`, dan `audit`. Suite `all` tidak memuat `upload`; suite upload memerlukan backend `dual`/`r2`.
+- `staging-e2e.yml` hanya memiliki `workflow_dispatch`; trigger `push` dinonaktifkan sampai diputuskan lain. Workflow memakai GitHub Environment `staging`, concurrency tunggal dengan `cancel-in-progress: false`, serta suite `all`, `smoke`, `upload`, `activity`, `notes`, `audit`, dan `sec05`. Suite `all` tidak memuat `upload`; suite upload memerlukan backend `dual`/`r2`.
 - `dependency-audit.yml` berjalan melalui cron mingguan hari Senin dan `workflow_dispatch`; `pip-audit -r requirements.txt` membuat job gagal bila ada advisory. Pengecualian hanya boleh memakai `--ignore-vuln <ID>` dengan komentar yang mencatat alasan, owner, dan tanggal review.
 - `.github/dependabot.yml` mengatur ekosistem `pip` dan `github-actions`, terjadwal Senin 02:00 WIB. Update minor/patch pip digabung jadi satu PR grup (`pip-routine`) dan semua update actions jadi satu PR (`actions-all`); `fastapi`, `pydantic*`, dan `pypdf` dikecualikan dari grup sehingga tiap bump-nya PR sendiri, dan update major selalu PR terpisah. Seluruh update masuk melalui PR dan wajib melewati CI. Dependabot juga langsung memeriksa saat file konfigurasi ini berubah, jadi satu PR grup bisa muncul segera setelah merge. Security updates berjalan terpisah dari jadwal ini.
 - `requirements-ci.txt` berisi tool CI. `scripts/check_static_rules.py` memeriksa syntax Python, duplikat route FastAPI berdasarkan method+path, kompilasi seluruh template Jinja, script HTML yang mencampur `src` dan inline code, serta syntax JavaScript inline melalui `node --check`.
@@ -93,8 +93,7 @@
 ## 7. Definisi selesai
 - `python scripts/check_undefined_names.py` exit 0 dan unit/verification standalone yang relevan exit 0 (di lingkungan yang memiliki Python/dependency).
 - Setiap Pull Request harus lolos job `quality` di CI.
-- Jika menyentuh route, upload, auth, atau storage, jalankan E2E staging yang relevan setelah guard lokal dan kredensial staging tersedia; jangan jalankan terhadap prod.
-- Perubahan yang menyentuh route, upload, auth, atau storage tetap perlu Staging E2E manual yang relevan.
+- Jika menyentuh route, upload, auth, atau storage, jalankan Staging E2E yang relevan setelah guard lokal dan kredensial staging tersedia; jangan jalankan terhadap prod.
 - Untuk perubahan SQL, file sudah direview dan eksekusinya manual lewat Supabase SQL Editor oleh pemilik repo, atau oleh agen hanya atas otorisasi eksplisit pemilik repo per-jalur lewat Supabase Management API (staging lebih dulu, hasil staging dibaca sebelum produksi).
 
 ## 8. Dokumen sumber
