@@ -40,7 +40,7 @@
                         <!-- PT Erfi status -->
                         {% set erfi_doc = b.legal_docs.get('PT Erfi', {}) %}
                         {% if erfi_doc.hak_lisensi_merk_file_url %}
-                        <a href="{{ erfi_doc.hak_lisensi_merk_file_url }}" target="_blank" class="inline-flex items-center px-2 py-1 text-xs font-medium text-green-700 bg-green-50 border border-green-200 rounded-full hover:bg-green-100">
+                        <a href="{{ erfi_doc.hak_lisensi_merk_file_url }}" target="_blank" data-storage-pdf class="inline-flex items-center px-2 py-1 text-xs font-medium text-green-700 bg-green-50 border border-green-200 rounded-full hover:bg-green-100">
                             <i class="fa-solid fa-circle-check mr-1"></i>PT Erfi
                         </a>
                         {% else %}
@@ -52,7 +52,7 @@
                         <!-- PT Heka status -->
                         {% set heka_doc = b.legal_docs.get('PT Heka', {}) %}
                         {% if heka_doc.hak_lisensi_merk_file_url %}
-                        <a href="{{ heka_doc.hak_lisensi_merk_file_url }}" target="_blank" class="inline-flex items-center px-2 py-1 text-xs font-medium text-green-700 bg-green-50 border border-green-200 rounded-full hover:bg-green-100">
+                        <a href="{{ heka_doc.hak_lisensi_merk_file_url }}" target="_blank" data-storage-pdf class="inline-flex items-center px-2 py-1 text-xs font-medium text-green-700 bg-green-50 border border-green-200 rounded-full hover:bg-green-100">
                             <i class="fa-solid fa-circle-check mr-1"></i>PT Heka
                         </a>
                         {% else %}
