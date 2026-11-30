@@ -449,12 +449,20 @@
                 return url + sep + 'v=' + Date.now();
             }
             document.querySelectorAll('iframe[title^="Preview"]').forEach(function(frame) {
+                if (frame.dataset.cacheBusted) return;
                 var u = frame.getAttribute('src');
-                if (u) frame.setAttribute('src', bust(u));
+                if (u) {
+                    frame.setAttribute('src', bust(u));
+                    frame.dataset.cacheBusted = '1';
+                }
             });
-            document.querySelectorAll('a[href*="raw-material-docs"], a[href*="legal-documents"], a[href*=".r2.dev/"], iframe[src*=".r2.dev/"]').forEach(function(el) {
+            document.querySelectorAll('a[data-storage-pdf], iframe[data-storage-pdf], a[href*="raw-material-docs"], a[href*="legal-documents"], a[href*=".r2.dev/"], iframe[src*=".r2.dev/"]').forEach(function(el) {
+                if (el.dataset.cacheBusted) return;
                 var u = el.getAttribute('href') || el.getAttribute('src');
-                if (u && /\.pdf(\?|$)/i.test(u)) el.setAttribute(el.hasAttribute('href') ? 'href' : 'src', bust(u));
+                if (u && /\.pdf(\?|$)/i.test(u)) {
+                    el.setAttribute(el.hasAttribute('href') ? 'href' : 'src', bust(u));
+                    el.dataset.cacheBusted = '1';
+                }
             });
         });
     </script>

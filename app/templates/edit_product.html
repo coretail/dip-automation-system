@@ -24,9 +24,9 @@
     <div data-pdf-slot="preview">
     {% if file_url %}
     <div class="bg-white border border-gray-200 rounded-md mb-2 overflow-hidden">
-        <iframe src="{{ file_url }}" class="w-full h-64 border-0" title="Preview {{ label }}"></iframe>
+        <iframe src="{{ file_url }}" data-storage-pdf class="w-full h-64 border-0" title="Preview {{ label }}"></iframe>
     </div>
-    <p class="text-xs text-emerald-600 font-semibold mb-2"><a href="{{ file_url }}" target="_blank" class="hover:underline"><i class="fa-solid fa-arrow-up-right-from-square mr-1"></i> Buka PDF di tab baru</a></p>
+    <p class="text-xs text-emerald-600 font-semibold mb-2"><a href="{{ file_url }}" target="_blank" data-storage-pdf class="hover:underline"><i class="fa-solid fa-arrow-up-right-from-square mr-1"></i> Buka PDF di tab baru</a></p>
     {% else %}
     <div class="w-full h-40 border-2 border-dashed border-gray-300 rounded-md bg-white flex flex-col items-center justify-center text-gray-400 mb-2">
         <i class="fa-regular fa-file-pdf text-3xl mb-1.5"></i>
@@ -57,7 +57,7 @@
 <div class="flex items-center justify-between bg-gray-50 border border-gray-100 rounded-md px-2 py-1">
     <span class="flex items-center gap-1.5 text-gray-700 font-medium"><i class="fa-solid {{ icon }} {{ color }}"></i> {{ label }}</span>
     {% if url %}
-    <a href="{{ url }}" target="_blank" class="text-indigo-600 hover:underline font-semibold">Lihat</a>
+    <a href="{{ url }}" target="_blank" data-storage-pdf class="text-indigo-600 hover:underline font-semibold">Lihat</a>
     {% else %}
     <span class="text-gray-400">Belum ada</span>
     {% endif %}
@@ -516,7 +516,7 @@
                         <span class="text-sm font-medium text-gray-800">Checklist SOP CPKB — {{ product.perusahaan or '-' }}</span>
                     </div>
                     {% if sop_cpkb_url %}
-                    <a href="{{ sop_cpkb_url }}" target="_blank" class="text-indigo-600 hover:underline text-xs font-semibold">Lihat PDF</a>
+                    <a href="{{ sop_cpkb_url }}" target="_blank" data-storage-pdf class="text-indigo-600 hover:underline text-xs font-semibold">Lihat PDF</a>
                     {% else %}
                     <a href="/raw-materials" class="text-amber-600 hover:underline text-xs font-semibold">Belum ada — kelola</a>
                     {% endif %}
@@ -651,9 +651,9 @@
                 <p class="text-xs text-gray-500 mb-3">Pilih salah satu sumber dokumen: isi form generator di aplikasi atau upload PDF yang sudah tersedia.</p>
                 {% if product.spek_produk_jadi_file_url %}
                 <div class="bg-white border border-gray-200 rounded-md mb-2 overflow-hidden">
-                    <iframe src="{{ product.spek_produk_jadi_file_url }}" class="w-full h-64 border-0" title="Preview PDF Spesifikasi Produk Jadi"></iframe>
+                    <iframe src="{{ product.spek_produk_jadi_file_url }}" data-storage-pdf class="w-full h-64 border-0" title="Preview PDF Spesifikasi Produk Jadi"></iframe>
                 </div>
-                <p class="text-xs text-emerald-600 font-semibold mb-2"><a href="{{ product.spek_produk_jadi_file_url }}" target="_blank" class="hover:underline"><i class="fa-solid fa-arrow-up-right-from-square mr-1"></i> Buka PDF di tab baru</a></p>
+                <p class="text-xs text-emerald-600 font-semibold mb-2"><a href="{{ product.spek_produk_jadi_file_url }}" target="_blank" data-storage-pdf class="hover:underline"><i class="fa-solid fa-arrow-up-right-from-square mr-1"></i> Buka PDF di tab baru</a></p>
                 <button type="submit" form="delete-file-form" name="field_name" value="spek_produk_jadi_file" onclick="return confirm('Yakin hapus PDF spesifikasi produk jadi ini? File akan dihapus permanen.')" class="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-red-600 bg-red-50 hover:bg-red-100 rounded-md transition">
                     <i class="fa-solid fa-trash-can"></i> Hapus PDF upload
                 </button>

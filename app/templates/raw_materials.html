@@ -320,16 +320,16 @@
                                     <button type="button" onclick="openEditBatchModal(this)" class="block w-full text-left px-4 py-2 text-sm text-gray-700 hover:bg-gray-100">
                                         <i class="fa-solid fa-pen-to-square mr-2"></i> Edit
                                     </button>
-                                    {% if b.coa_file_url %}<a href="{{ b.coa_file_url }}" target="_blank" class="block px-4 py-2 text-sm text-gray-700 hover:bg-gray-100"><i class="fa-solid fa-file-pdf mr-2"></i> CoA</a>{% endif %}
-                                    {% if b.halal_batch_file_url %}<a href="{{ b.halal_batch_file_url }}" target="_blank" class="block px-4 py-2 text-sm text-gray-700 hover:bg-gray-100"><i class="fa-solid fa-certificate mr-2"></i> Halal</a>{% endif %}
-                                    {% if b.qc_report_file_url %}<a href="{{ b.qc_report_file_url }}" target="_blank" class="block px-4 py-2 text-sm text-gray-700 hover:bg-gray-100"><i class="fa-solid fa-file-lines mr-2"></i> CPBB</a>{% endif %}
+                                    {% if b.coa_file_url %}<a href="{{ b.coa_file_url }}" target="_blank" data-storage-pdf class="block px-4 py-2 text-sm text-gray-700 hover:bg-gray-100"><i class="fa-solid fa-file-pdf mr-2"></i> CoA</a>{% endif %}
+                                    {% if b.halal_batch_file_url %}<a href="{{ b.halal_batch_file_url }}" target="_blank" data-storage-pdf class="block px-4 py-2 text-sm text-gray-700 hover:bg-gray-100"><i class="fa-solid fa-certificate mr-2"></i> Halal</a>{% endif %}
+                                    {% if b.qc_report_file_url %}<a href="{{ b.qc_report_file_url }}" target="_blank" data-storage-pdf class="block px-4 py-2 text-sm text-gray-700 hover:bg-gray-100"><i class="fa-solid fa-file-lines mr-2"></i> CPBB</a>{% endif %}
                                     {% set batch_msds_url = None %}
                                     {% if b.raw_materials and b.raw_materials.raw_material_company_docs %}
                                         {% for doc in b.raw_materials.raw_material_company_docs %}
                                             {% if doc.perusahaan == b.perusahaan and doc.msds_file_url %}{% set batch_msds_url = doc.msds_file_url %}{% endif %}
                                         {% endfor %}
                                     {% endif %}
-                                    {% if batch_msds_url %}<a href="{{ batch_msds_url }}" target="_blank" class="block px-4 py-2 text-sm text-gray-700 hover:bg-gray-100"><i class="fa-solid fa-shield-halving mr-2"></i> MSDS</a>{% endif %}
+                                    {% if batch_msds_url %}<a href="{{ batch_msds_url }}" target="_blank" data-storage-pdf class="block px-4 py-2 text-sm text-gray-700 hover:bg-gray-100"><i class="fa-solid fa-shield-halving mr-2"></i> MSDS</a>{% endif %}
                                 </div>
                             </div>
                         </div>

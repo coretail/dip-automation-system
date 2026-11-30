@@ -533,8 +533,22 @@ def test_base_cachebust_presign_guard_and_r2_selector():
     assert 'a[href*=".r2.dev/"]' in source, (
         "selektor cache-bust pola host .r2.dev/ tidak ditemukan di base.html"
     )
+    assert "a[data-storage-pdf]" in source and "iframe[data-storage-pdf]" in source, (
+        "selektor cache-bust data-storage-pdf tidak ditemukan di base.html"
+    )
+    templates_dir = ROOT / "app" / "templates"
+    for tpl_name in (
+        "admin_company_documents.html",
+        "brands.html",
+        "edit_product.html",
+        "raw_materials.html",
+    ):
+        tpl_text = (templates_dir / tpl_name).read_text(encoding="utf-8")
+        assert "data-storage-pdf" in tpl_text, (
+            f"atribut data-storage-pdf tidak ditemukan di {tpl_name}"
+        )
     print("PASS guard URL presign pada cache-bust base.html")
-    print("PASS selektor cache-bust pola host .r2.dev/ pada base.html")
+    print("PASS selektor cache-bust pola host .r2.dev/ & data-storage-pdf pada base.html dan template")
 
 
 ALL_TESTS = [
