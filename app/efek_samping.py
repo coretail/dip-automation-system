@@ -426,16 +426,24 @@ def register_efek_samping_routes(
         file_url = product.get("monitoring_efek_samping_file_url")
         if file_url:
             try:
-                # Ekstrak path dari URL lalu VALIDASI kepemilikan: path harus
-                # berada di dalam folder produk ini. Mencegah penghapusan file
-                # arbitrer (path traversal) jika kolom DB berisi URL tak terduga.
-                # Struktur URL:
-                # https://.../storage/v1/object/public/raw-material-docs/products/{id}/...
-                marker = "/raw-material-docs/"
-                if marker not in file_url:
-                    raise ValueError("URL tidak mengandung bucket raw-material-docs")
-                path = file_url.split(marker, 1)[1]
-                if not path.startswith(f"products/{product_id}/"):
+                # Ekstrak (bucket, path) lewat object_store.parse_storage_url agar
+                # kompatibel dengan URL Supabase maupun Cloudflare R2, lalu VALIDASI
+                # kepemilikan: bucket harus raw-material-docs dan path harus berada
+                # di dalam folder produk ini tanpa segmen traversal ('..').
+                bucket, path = object_store.parse_storage_url(file_url)
+                if bucket != "raw-material-docs" or not path:
+                    raise ValueError(
+                        f"URL tidak valid atau bukan bucket raw-material-docs (bucket={bucket!r})"
+                    )
+                expected_prefix = f"products/{product_id}/"
+                rel_path = path[len(expected_prefix):] if path.startswith(expected_prefix) else ""
+                if (
+                    not path.startswith(expected_prefix)
+                    or not rel_path
+                    or rel_path.startswith("/")
+                    or ".." in path.split("/")
+                    or "\\" in path
+                ):
                     raise ValueError(f"Path {path!r} bukan milik produk {product_id}")
                 remove_result = object_store.remove_from_all_backends(
                     "raw-material-docs", path, client=supabase

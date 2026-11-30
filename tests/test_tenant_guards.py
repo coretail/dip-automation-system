@@ -12,6 +12,7 @@ Runner ``main()`` memulihkan atribut ``.supabase`` modul rute setelah setiap tes
 Dijalankan: python tests/test_tenant_guards.py
 """
 import asyncio
+import contextlib
 import json
 import os
 import sys
@@ -32,6 +33,7 @@ from fastapi import HTTPException  # noqa: E402
 from _fakes import FakeApp, FakeRequest  # noqa: E402
 from app import (  # noqa: E402
     efek_samping,
+    object_store,
     po_routes,
     product_attachments_routes,
     products_routes,
@@ -750,6 +752,111 @@ def test_efek_read_failure_fail_closed():
     print("[PASS] efek delete: baca gagal -> fail-closed (redirect '/', nol tulis)")
 
 
+@contextlib.contextmanager
+def _patch_efek_storage(bases, suffix=""):
+    removed = []
+    orig_bases = object_store.r2_public_bases
+    orig_suffix = object_store.r2_bucket_suffix
+    orig_remove = object_store.remove_from_all_backends
+
+    def fake_remove(bucket, path, client=None):
+        removed.append((bucket, path))
+        return {
+            "supabase": {"ok": True, "missing": False, "error": None},
+            "r2": {"ok": True, "missing": False, "error": None},
+        }
+
+    object_store.r2_public_bases = lambda: dict(bases)
+    object_store.r2_bucket_suffix = lambda: suffix
+    object_store.remove_from_all_backends = fake_remove
+    try:
+        yield removed
+    finally:
+        object_store.r2_public_bases = orig_bases
+        object_store.r2_bucket_suffix = orig_suffix
+        object_store.remove_from_all_backends = orig_remove
+
+
+def test_efek_delete_supabase_url_removes_file():
+    url = (
+        "https://proj.supabase.co/storage/v1/object/public/"
+        f"raw-material-docs/products/{PRODUCT_ID}/monitoring_efek_samping_krim.pdf?v=123"
+    )
+    prod = {**_product("PT Erfi"), "monitoring_efek_samping_file_url": url}
+    app, w, _ = build_efek(tables={"products": [prod]})
+    fn = app.routes[("POST", "/products/{product_id}/monitoring-efek-samping/delete")]
+    with _patch_efek_storage({}) as removed:
+        resp = asyncio.run(fn(SimpleNamespace(), PRODUCT_ID, STAFF_ERFI))
+    assert _status(resp) == 303
+    assert removed == [("raw-material-docs", f"products/{PRODUCT_ID}/monitoring_efek_samping_krim.pdf")]
+    assert ("update", "products", {
+        "monitoring_efek_samping_file_url": None,
+        "last_efek_samping_period": None,
+    }) in w.writes
+    print("[PASS] efek delete: URL Supabase valid dihapus & DB direset")
+
+
+def test_efek_delete_r2_url_and_encoded_space_removes_file():
+    # 1) URL R2 produksi
+    url_prod = f"https://pub-rmd.r2.dev/products/{PRODUCT_ID}/monitoring_efek_samping_krim.pdf"
+    prod = {**_product("PT Erfi"), "monitoring_efek_samping_file_url": url_prod}
+    app, w, _ = build_efek(tables={"products": [prod]})
+    fn = app.routes[("POST", "/products/{product_id}/monitoring-efek-samping/delete")]
+    with _patch_efek_storage({"raw-material-docs": "https://pub-rmd.r2.dev"}, suffix="") as removed:
+        resp = asyncio.run(fn(SimpleNamespace(), PRODUCT_ID, STAFF_ERFI))
+    assert _status(resp) == 303
+    assert removed == [("raw-material-docs", f"products/{PRODUCT_ID}/monitoring_efek_samping_krim.pdf")]
+    assert ("update", "products", {
+        "monitoring_efek_samping_file_url": None,
+        "last_efek_samping_period": None,
+    }) in w.writes
+
+    # 2) URL R2 staging (suffix -stg) dengan spasi ter-encode %20 -> unquote ke path asli
+    url_stg = f"https://pub-rmd-stg.r2.dev/products/{PRODUCT_ID}/monitoring%20efek%20samping.pdf"
+    prod_stg = {**_product("PT Erfi"), "monitoring_efek_samping_file_url": url_stg}
+    app_stg, w_stg, _ = build_efek(tables={"products": [prod_stg]})
+    fn_stg = app_stg.routes[("POST", "/products/{product_id}/monitoring-efek-samping/delete")]
+    with _patch_efek_storage({"raw-material-docs-stg": "https://pub-rmd-stg.r2.dev"}, suffix="-stg") as removed_stg:
+        resp_stg = asyncio.run(fn_stg(SimpleNamespace(), PRODUCT_ID, STAFF_ERFI))
+    assert _status(resp_stg) == 303
+    assert removed_stg == [("raw-material-docs", f"products/{PRODUCT_ID}/monitoring efek samping.pdf")]
+    assert ("update", "products", {
+        "monitoring_efek_samping_file_url": None,
+        "last_efek_samping_period": None,
+    }) in w_stg.writes
+    print("[PASS] efek delete: URL R2 prod & staging (%20) valid dihapus & DB direset")
+
+
+def test_efek_delete_rejects_invalid_bucket_product_traversal_and_unknown_url():
+    bases = {
+        "raw-material-docs": "https://pub-rmd.r2.dev",
+        "legal-documents": "https://pub-legal.r2.dev",
+    }
+    invalid_urls = [
+        f"https://pub-legal.r2.dev/products/{PRODUCT_ID}/file.pdf",
+        f"https://proj.supabase.co/storage/v1/object/public/legal-documents/products/{PRODUCT_ID}/file.pdf",
+        "https://pub-rmd.r2.dev/products/00000000-0000-0000-0000-0000000000ff/file.pdf",
+        f"https://pub-rmd.r2.dev/products/{PRODUCT_ID}/../other/secret.pdf",
+        f"https://pub-rmd.r2.dev/products/{PRODUCT_ID}/%2e%2e/other/secret.pdf",
+        f"https://pub-rmd.r2.dev/products/{PRODUCT_ID}/sub%5cfile.pdf",
+        f"https://pub-rmd.r2.dev/products/{PRODUCT_ID}/",
+        f"https://evil.example/products/{PRODUCT_ID}/file.pdf",
+    ]
+    for bad_url in invalid_urls:
+        prod = {**_product("PT Erfi"), "monitoring_efek_samping_file_url": bad_url}
+        app, w, _ = build_efek(tables={"products": [prod]})
+        fn = app.routes[("POST", "/products/{product_id}/monitoring-efek-samping/delete")]
+        with _patch_efek_storage(bases, suffix="") as removed:
+            resp = asyncio.run(fn(SimpleNamespace(), PRODUCT_ID, STAFF_ERFI))
+        assert _status(resp) == 303, f"expected 303 for {bad_url}"
+        assert removed == [], f"storage remove must not run for {bad_url}: {removed}"
+        assert ("update", "products", {
+            "monitoring_efek_samping_file_url": None,
+            "last_efek_samping_period": None,
+        }) in w.writes, f"DB reset must still run for {bad_url}"
+    print(f"[PASS] efek delete: {len(invalid_urls)} URL tidak valid ditolak hapus storage, DB tetap direset")
+
+
 def _att_tables():
     return {
         "products": [_product("PT Erfi")],
@@ -987,13 +1094,16 @@ ALL_TESTS = (
     test_po_item_delete_product_lookup_failure_fails_closed,
     test_po_item_delete_missing_product_row_keeps_previous_behavior,
     test_add_batch_parent_lookup_failure_fails_closed_before_upload_or_insert,
-    # B. Efek samping & lampiran (10)
+    # B. Efek samping & lampiran (13)
     test_efek_generate_other_tenant_blocked_no_writes,
     test_efek_generate_same_tenant_proceeds_to_redirect_guard,
     test_efek_generate_admin_allowed,
     test_efek_generate_no_company_row_allowed,
     test_efek_delete_other_tenant_blocked_no_writes,
     test_efek_read_failure_fail_closed,
+    test_efek_delete_supabase_url_removes_file,
+    test_efek_delete_r2_url_and_encoded_space_removes_file,
+    test_efek_delete_rejects_invalid_bucket_product_traversal_and_unknown_url,
     test_lampiran_get_other_tenant_redirect_no_list,
     test_lampiran_upload_other_tenant_blocked_no_storage,
     test_lampiran_edit_cross_product_403,
