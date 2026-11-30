@@ -13,11 +13,15 @@ Dijalankan: python tests/test_tenant_guards.py
 """
 import asyncio
 import contextlib
+import io
 import json
 import os
 import sys
 from pathlib import Path
 from types import SimpleNamespace
+
+import httpx
+from pypdf import PdfReader, PdfWriter
 
 os.environ.setdefault("SUPABASE_URL", "https://ci.invalid.supabase.co")
 os.environ.setdefault("SUPABASE_SERVICE_ROLE_KEY", "ci-dummy-service-role-key")
@@ -857,6 +861,96 @@ def test_efek_delete_rejects_invalid_bucket_product_traversal_and_unknown_url():
     print(f"[PASS] efek delete: {len(invalid_urls)} URL tidak valid ditolak hapus storage, DB tetap direset")
 
 
+def _minimal_pdf_bytes() -> bytes:
+    buf = io.BytesIO()
+    writer = PdfWriter()
+    writer.add_blank_page(width=72, height=72)
+    writer.write(buf)
+    return buf.getvalue()
+
+
+@contextlib.contextmanager
+def _patch_efek_generate_io(bases, old_pdf_bytes):
+    fetched_urls = []
+    uploaded = []
+    orig_bases = object_store.r2_public_bases
+    orig_upload = object_store.upload_pdf
+    orig_public_url = object_store.public_url
+    orig_httpx = efek_samping.httpx
+    orig_async_client = httpx.AsyncClient
+
+    def _handler(request):
+        fetched_urls.append(str(request.url))
+        return httpx.Response(200, content=old_pdf_bytes)
+
+    transport = httpx.MockTransport(_handler)
+
+    def fake_upload(bucket, path, data, client=None):
+        uploaded.append((bucket, path, data))
+        return f"R2:{bucket}/{path}"
+
+    object_store.r2_public_bases = lambda: dict(bases)
+    object_store.upload_pdf = fake_upload
+    object_store.public_url = lambda b, p, client=None: f"https://pub-rmd.r2.dev/{p}"
+    efek_samping.httpx = SimpleNamespace(
+        AsyncClient=lambda *a, **k: orig_async_client(transport=transport, *a, **k)
+    )
+    try:
+        yield fetched_urls, uploaded
+    finally:
+        object_store.r2_public_bases = orig_bases
+        object_store.upload_pdf = orig_upload
+        object_store.public_url = orig_public_url
+        efek_samping.httpx = orig_httpx
+
+
+def test_efek_generate_disallowed_existing_url_not_fetched_and_still_publishes():
+    prod = {
+        **_product("PT Erfi"),
+        "monitoring_efek_samping_file_url": "https://evil.example/products/x/old.pdf",
+    }
+    app, w, _ = build_efek(tables={"products": [prod]})
+    fn = app.routes[("POST", "/products/{product_id}/monitoring-efek-samping/generate")]
+    old_pdf = _minimal_pdf_bytes()
+    with _patch_efek_generate_io({"raw-material-docs": "https://pub-rmd.r2.dev"}, old_pdf) as (
+        fetched_urls,
+        uploaded,
+    ):
+        resp = asyncio.run(
+            fn(SimpleNamespace(), PRODUCT_ID, "0", None, None, None, None, None, None, STAFF_ERFI)
+        )
+    assert _status(resp) == 303
+    assert fetched_urls == [], f"disallowed host must not be fetched: {fetched_urls}"
+    assert len(uploaded) == 1
+    assert len(PdfReader(io.BytesIO(uploaded[0][2])).pages) == 1
+    assert any(op == "update" and tbl == "products" for op, tbl, _ in w.writes)
+    print("[PASS] efek generate: host di luar allowlist ditolak sebelum HTTP, blok baru tetap terbit")
+
+
+def test_efek_generate_allowed_r2_existing_url_appends_pdf():
+    existing_url = f"https://pub-rmd.r2.dev/products/{PRODUCT_ID}/monitoring_efek_samping_krim.pdf"
+    prod = {
+        **_product("PT Erfi"),
+        "monitoring_efek_samping_file_url": existing_url,
+    }
+    app, w, _ = build_efek(tables={"products": [prod]})
+    fn = app.routes[("POST", "/products/{product_id}/monitoring-efek-samping/generate")]
+    old_pdf = _minimal_pdf_bytes()
+    with _patch_efek_generate_io({"raw-material-docs": "https://pub-rmd.r2.dev"}, old_pdf) as (
+        fetched_urls,
+        uploaded,
+    ):
+        resp = asyncio.run(
+            fn(SimpleNamespace(), PRODUCT_ID, "0", None, None, None, None, None, None, STAFF_ERFI)
+        )
+    assert _status(resp) == 303
+    assert fetched_urls == [existing_url], f"expected fetch of {existing_url}, got {fetched_urls}"
+    assert len(uploaded) == 1
+    assert len(PdfReader(io.BytesIO(uploaded[0][2])).pages) == 2
+    assert any(op == "update" and tbl == "products" for op, tbl, _ in w.writes)
+    print("[PASS] efek generate: URL R2 di allowlist di-fetch dan PDF lama ter-append (2 halaman)")
+
+
 def _att_tables():
     return {
         "products": [_product("PT Erfi")],
@@ -1094,7 +1188,7 @@ ALL_TESTS = (
     test_po_item_delete_product_lookup_failure_fails_closed,
     test_po_item_delete_missing_product_row_keeps_previous_behavior,
     test_add_batch_parent_lookup_failure_fails_closed_before_upload_or_insert,
-    # B. Efek samping & lampiran (13)
+    # B. Efek samping & lampiran (15)
     test_efek_generate_other_tenant_blocked_no_writes,
     test_efek_generate_same_tenant_proceeds_to_redirect_guard,
     test_efek_generate_admin_allowed,
@@ -1104,6 +1198,8 @@ ALL_TESTS = (
     test_efek_delete_supabase_url_removes_file,
     test_efek_delete_r2_url_and_encoded_space_removes_file,
     test_efek_delete_rejects_invalid_bucket_product_traversal_and_unknown_url,
+    test_efek_generate_disallowed_existing_url_not_fetched_and_still_publishes,
+    test_efek_generate_allowed_r2_existing_url_appends_pdf,
     test_lampiran_get_other_tenant_redirect_no_list,
     test_lampiran_upload_other_tenant_blocked_no_storage,
     test_lampiran_edit_cross_product_403,
