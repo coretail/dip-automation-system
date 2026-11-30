@@ -255,6 +255,49 @@ def test_object_store_r2_dispatch():
         check("r2 remove has only r2 key", set(res) == {"r2"}, res)
         check("r2 primary_result -> r2", object_store.primary_result(res).get("ok") is True, res)
 
+        # Mode r2: remove_from_all_backends harus melewati Supabase (tanpa panggil
+        # _supabase_remove & tanpa storage_repair), sementara R2 tetap dihapus.
+        sb_calls = []
+
+        def _fail_if_supabase_called(*a, **k):
+            sb_calls.append((a, k))
+            raise RuntimeError("supabase bucket gone")
+
+        object_store._supabase_remove = _fail_if_supabase_called
+        cap.records.clear()
+        s3.fail_delete = False
+        res = object_store.remove_from_all_backends("raw-material-docs", "coa/r2-only.pdf")
+        check("r2 all-backends skips supabase call", len(sb_calls) == 0, sb_calls)
+        check("r2 all-backends marks supabase skipped & ok",
+              res.get("supabase", {}).get("skipped") is True and res.get("supabase", {}).get("ok") is True, res)
+        check("r2 all-backends deletes r2", res.get("r2", {}).get("ok") is True, res)
+        check("r2 all-backends failed_backends empty", object_store.failed_backends(res) == [], res)
+        check("r2 all-backends all_results_ok true", object_store.all_results_ok(res) is True, res)
+        check("r2 all-backends no storage_repair",
+              not any("storage_repair" in m for m in cap.records), cap.records)
+
+        # Mode r2 dengan kegagalan R2: hanya r2 yang dilaporkan gagal & repair.
+        cap.records.clear()
+        s3.fail_delete = True
+        res = object_store.remove_from_all_backends("raw-material-docs", "coa/r2-fail.pdf")
+        check("r2 all-backends failure still skips supabase", len(sb_calls) == 0, sb_calls)
+        check("r2 all-backends failure reports only r2", object_store.failed_backends(res) == ["r2"], res)
+        check("r2 all-backends failure all_results_ok false",
+              not object_store.all_results_ok(res), res)
+        check("r2 all-backends failure logs repair for r2 only",
+              any("backend=r2" in m for m in cap.records)
+              and not any("backend=supabase" in m for m in cap.records),
+              cap.records)
+        s3.fail_delete = False
+        object_store._supabase_remove = lambda bucket, path, client=None: None
+
+        skipped_sample = {
+            "supabase": {"ok": False, "missing": False, "skipped": True, "error": None},
+            "r2": {"ok": True, "missing": False, "error": None},
+        }
+        check("failed_backends ignores skipped", object_store.failed_backends(skipped_sample) == [], skipped_sample)
+        check("all_results_ok accepts skipped", object_store.all_results_ok(skipped_sample) is True, skipped_sample)
+
         # Gagal-cepat sebelum tulis bila base R2 kurang (E-06): upload_pdf harus
         # raise RuntimeError tanpa memanggil put_object.
         s3_missing = FakeS3()

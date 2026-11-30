@@ -83,22 +83,24 @@ def primary_result(result) -> dict:
 
 
 def all_results_ok(result) -> bool:
-    """True bila setiap provider yang dicoba berhasil atau sudah missing."""
+    """True bila setiap provider yang dicoba berhasil, sudah missing, atau dilewati."""
     if not isinstance(result, dict) or not result:
         return False
     return all(
-        isinstance(item, dict) and (item.get("ok") or item.get("missing"))
+        isinstance(item, dict)
+        and (item.get("ok") or item.get("missing") or item.get("skipped"))
         for item in result.values()
     )
 
 
 def failed_backends(result) -> list[str]:
-    """Nama provider yang gagal, tidak termasuk objek yang sudah missing."""
+    """Nama provider yang gagal, tidak termasuk objek missing atau backend skipped."""
     if not isinstance(result, dict):
         return []
     return [
         backend for backend, item in result.items()
-        if isinstance(item, dict) and not (item.get("ok") or item.get("missing"))
+        if isinstance(item, dict)
+        and not (item.get("ok") or item.get("missing") or item.get("skipped"))
     ]
 
 
@@ -547,19 +549,34 @@ def remove(bucket: str, path: str, client=None) -> dict:
 
 
 def remove_from_all_backends(bucket: str, path: str, client=None) -> dict:
-    """Hapus objek dari Supabase dan R2 tanpa mengikuti STORAGE_BACKEND.
+    """Hapus objek dari backend aktif dan R2 untuk cleanup manual.
 
-    Dipakai untuk cleanup manual (mis. hapus file produk) agar objek tidak
-    tertinggal di backend yang tidak aktif. Penghapusan bersifat idempoten:
-    objek yang sudah hilang dianggap sukses, sedangkan setiap provider yang
-    gagal dicatat sebagai ``storage_repair`` agar dapat dicoba ulang.
+    Pada mode ``r2``, penghapusan Supabase dilewati (ditandai ``skipped=True``)
+    supaya bucket Supabase yang sudah dikosongkan/dihapus tidak memicu
+    ``storage_repair``. Pada mode ``dual`` dan ``supabase``, perilaku lama
+    dipertahankan (menghapus Supabase dan R2). Penghapusan bersifat idempoten:
+    objek yang sudah hilang dianggap sukses, sedangkan provider yang gagal
+    dicatat sebagai ``storage_repair`` agar dapat dicoba ulang.
     """
+    active = _active_backend()
     result: dict = {}
-    result["supabase"] = _remove_supabase(bucket, path, client=client)
+    if active == "r2":
+        result["supabase"] = {
+            "ok": True,
+            "missing": False,
+            "skipped": True,
+            "error": None,
+        }
+    else:
+        result["supabase"] = _remove_supabase(bucket, path, client=client)
     r2_result = _r2_remove(bucket, path)
     result["r2"] = r2_result
     for backend, backend_result in result.items():
-        if not backend_result.get("ok") and not backend_result.get("missing"):
+        if (
+            not backend_result.get("ok")
+            and not backend_result.get("missing")
+            and not backend_result.get("skipped")
+        ):
             _log_storage_repair(
                 "remove", bucket, path, backend, backend_result.get("error")
             )
