@@ -3,12 +3,10 @@ from __future__ import annotations
 
 import asyncio
 import io
-import ipaddress
 import os
 import re
 from datetime import date, datetime
 from typing import List
-from urllib.parse import urlparse
 from zoneinfo import ZoneInfo
 
 import httpx
@@ -19,6 +17,7 @@ from xhtml2pdf import pisa
 
 from app import object_store
 from app.flash_cookie import set_flash_cookie
+from app.safe_fetch import fetch_storage_bytes
 from app.security import assert_same_tenant
 
 _EFEK_PERIOD_RE = re.compile(r"^(\d{4})-H([12])$")
@@ -304,40 +303,28 @@ def register_efek_samping_routes(
         writer = PdfWriter()
         existing_url = product.get("monitoring_efek_samping_file_url")
         if existing_url:
-            # SSRF guard: hanya ambil PDF lama dari host storage yang sah (HTTPS,
-            # bukan localhost/private/link-local). URL dari DB tetap divalidasi.
-            parsed_url = urlparse(existing_url)
-            _host = (parsed_url.hostname or "").lower()
-            _safe_host = (
-                parsed_url.scheme == "https"
-                and bool(_host)
-                and _host not in {"localhost", "127.0.0.1", "::1"}
-            )
-            if _safe_host:
-                try:
-                    _ip = ipaddress.ip_address(_host)
-                    _safe_host = not (
-                        _ip.is_private or _ip.is_loopback or _ip.is_link_local or _ip.is_reserved
+            try:
+                async with httpx.AsyncClient() as client:
+                    old_bytes = await fetch_storage_bytes(
+                        client,
+                        existing_url,
+                        label="monitoring_efek_samping",
+                        timeout=30.0,
                     )
-                except ValueError:
-                    _safe_host = True
-            if not _safe_host:
-                print(f"[EFEK SAMPING] URL PDF lama tidak aman, dilewati: {existing_url}")
-                existing_url = None
-            else:
-                try:
-                    async with httpx.AsyncClient() as client:
-                        res = await client.get(existing_url, timeout=30.0)
-                    if res.status_code == 200 and res.content[:4] == b"%PDF":
-                        old_reader = PdfReader(io.BytesIO(res.content))
-                        for page in old_reader.pages:
-                            writer.add_page(page)
-                    else:
-                        print(
-                            f"[EFEK SAMPING] PDF lama tidak terbaca (status {res.status_code}), generate blok baru saja."
-                        )
-                except Exception as e:
-                    print(f"[EFEK SAMPING] Gagal unduh PDF lama, lanjut blok baru: {e}")
+                if old_bytes and old_bytes[:4] == b"%PDF":
+                    old_reader = PdfReader(io.BytesIO(old_bytes))
+                    for page in old_reader.pages:
+                        writer.add_page(page)
+                elif old_bytes is not None:
+                    print(
+                        "[EFEK SAMPING] PDF lama tidak terbaca (bukan %PDF), generate blok baru saja."
+                    )
+                else:
+                    print(
+                        "[EFEK SAMPING] PDF lama dilewati/gagal diunduh, generate blok baru saja."
+                    )
+            except Exception as e:
+                print(f"[EFEK SAMPING] Gagal unduh/baca PDF lama, lanjut blok baru: {e}")
         try:
             new_reader = PdfReader(io.BytesIO(new_pdf))
             for page in new_reader.pages:
