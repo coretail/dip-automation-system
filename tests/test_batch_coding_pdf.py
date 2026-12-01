@@ -87,10 +87,13 @@ def main() -> int:
     check("Erfi 'ABC' valid", bcp.validasi_kode_produk("ABC", "PT Erfi") is None)
     check("Erfi 'ABC1' valid (campur angka)", bcp.validasi_kode_produk("ABC1", "PT Erfi") is None)
     check("Erfi 'AB' (2) ditolak", bcp.validasi_kode_produk("AB", "PT Erfi") is not None)
-    check("Erfi 'ABCDEFG' (7) ditolak", bcp.validasi_kode_produk("ABCDEFG", "PT Erfi") is not None)
+    check("Erfi 'ABCDEFGHIJ' (10) valid", bcp.validasi_kode_produk("ABCDEFGHIJ", "PT Erfi") is None)
+    check("Erfi 'ABCDEFGHIJK' (11) ditolak", bcp.validasi_kode_produk("ABCDEFGHIJK", "PT Erfi") is not None)
     check("Erfi 'abc' (lowercase) ditolak", bcp.validasi_kode_produk("abc", "PT Erfi") is not None)
     check("Heka 'ABC' (3) ditolak", bcp.validasi_kode_produk("ABC", "PT Heka") is not None)
     check("Heka 'ABCD' valid", bcp.validasi_kode_produk("ABCD", "PT Heka") is None)
+    check("Heka 'ABCDEFGHIJ' (10) valid", bcp.validasi_kode_produk("ABCDEFGHIJ", "PT Heka") is None)
+    check("Heka 'ABCDEFGHIJK' (11) ditolak", bcp.validasi_kode_produk("ABCDEFGHIJK", "PT Heka") is not None)
     check("Heka sediaan wajib", bcp.validasi_kode_sediaan("", "PT Heka") is not None)
     check("Heka sediaan '05' valid", bcp.validasi_kode_sediaan("05", "PT Heka") is None)
     check("Heka sediaan '99' ditolak", bcp.validasi_kode_sediaan("99", "PT Heka") is not None)
@@ -129,6 +132,8 @@ def main() -> int:
         check("Erfi memuat nama produk", "PARFUM DEPHERO Men's Parfum Reaction" in text.replace("\n", " ") or
               "PARFUM DEPHERO" in text.replace("\n", " "))
         check("Erfi tidak ada tabel lampiran", "LARUTAN/CAIRAN LAIN" not in text)
+        check("Erfi aturan 3-10 digit", "3-10 digit" in text)
+        check("Erfi contoh tetap ZZZZZZ", "DD MM XX ZZZZZZ 01" in text)
 
     pdf_heka = bcp.render_pdf(produkt_heka, _company("PT Heka"), "UBEB",
                               [{"huruf": "U", "arti": "Underarm"}, {"huruf": "B", "arti": "Bright"},
@@ -144,6 +149,8 @@ def main() -> int:
         check("Heka memuat nomor batch", "25022205UBEB01" in text)
         check("Heka memuat lampiran sediaan", "LARUTAN/CAIRAN LAIN" in text)
         check("Heka memuat batch pertama", "batch pertama" in text)
+        check("Heka aturan 4-10 digit", "4-10 digit" in text)
+        check("Heka contoh tetap ZZZZ", "DD MM XX 00 ZZZZ 01" in text)
 
     # --- kop surat ------------------------------------------------------------
     print("kop:")
@@ -160,7 +167,7 @@ def main() -> int:
     print("legenda penuh:")
     _penuh = [{"huruf": "AB", "arti": "keterangan kode " * 5} for _ in range(10)]
     for _nama, _prod in (("Erfi", produkt_erfi), ("Heka", produkt_heka)):
-        _b = bcp.render_pdf(_prod, _company("PT " + _nama), "ABCD", _penuh, kode_sediaan="05")
+        _b = bcp.render_pdf(_prod, _company("PT " + _nama), "ABCDEFGHIJ", _penuh, kode_sediaan="05")
         _r = pypdf.PdfReader(__import__("io").BytesIO(_b))
         check(f"{_nama} 10 baris legenda tetap 1 halaman", len(_r.pages) == 1)
 

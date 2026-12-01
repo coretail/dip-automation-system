@@ -56,7 +56,7 @@ _BULAN_ID = {
 }
 
 # Batas validasi (lihat koreksi #4).
-KODE_PRODUK_MAX_LEN = 6
+KODE_PRODUK_MAX_LEN = 10
 LEGENDA_MAX_BARIS = 10
 LEGENDA_HURUF_MAX_LEN = 3
 LEGENDA_ARTI_MAX_LEN = 100
@@ -126,8 +126,8 @@ def berarti_lines(nomor_batch: str, tanggal: date, nama_produk: str,
 def validasi_kode_produk(kode: str, perusahaan: Optional[str]) -> Optional[str]:
     """Pesan error (None = valid) untuk kode produk.
 
-    Huruf kapital & angka; panjang PT Erfi 3-6 (aturan 1.1.4 lama),
-    PT Heka 4-6 (aturan 1.1.5)."""
+    Huruf kapital & angka; panjang PT Erfi 3-10 (aturan 1.1.4),
+    PT Heka 4-10 (aturan 1.1.5)."""
     import re
     kode = (kode or "").strip()
     if not kode:
@@ -275,7 +275,7 @@ _ERFI_BODY = """{kop}
 <table class="rule"><tr><td class="num">1.1.1</td><td>Digit pertama menunjukkan tahun produksi yang diberi kode sebagai berikut : untuk tahun 2016: 16, 2017:17 dan seterusnya.</td></tr></table>
 <table class="rule"><tr><td class="num">1.1.2</td><td>Digit kedua dan ketiga menunjukkan bulan pembuatan produk (ditulis dua angka bulan, Januari adalah 01, November adalah 11, dll.)</td></tr></table>
 <table class="rule"><tr><td class="num">1.1.3</td><td>Digit keempat dan kelima menunjukkan tanggal pembuatan produk (ditulis dua angka)</td></tr></table>
-<table class="rule"><tr><td class="num">1.1.4</td><td>3-6 digit menunjukkan kode produk (disesuaikan dengan jenis sediaan dan merk)</td></tr></table>
+<table class="rule"><tr><td class="num">1.1.4</td><td>3-10 digit menunjukkan kode produk (disesuaikan dengan jenis sediaan dan merk)</td></tr></table>
 <table class="rule"><tr><td class="num">1.1.5</td><td>Digit selanjutnya menunjukkan penomoran batch.</td></tr></table>
 <p class="line">Nomor Batch adalah <b>{nomor_batch}</b></p>
 <p class="line">Penjelasan Kode :</p>
@@ -292,7 +292,7 @@ _HEKA_BODY = """{kop}
 <table class="rule"><tr><td class="num">1.1.2</td><td>Digit ketiga dan keempat menunjukkan bulan pembuatan produk (ditulis dua angka bulan, Januari adalah 01, November adalah 11, dll.)</td></tr></table>
 <table class="rule"><tr><td class="num">1.1.3</td><td>Digit kelima dan keenam menunjukkan tanggal pembuatan produk (ditulis dua angka)</td></tr></table>
 <table class="rule"><tr><td class="num">1.1.4</td><td>Digit ketujuh dan kedelapan menunjukkan jenis sediaan produk</td></tr></table>
-<table class="rule"><tr><td class="num">1.1.5</td><td>4-6 digit selanjutnya menunjukkan kode produk (disesuaikan dengan jenis sediaan dan merk)</td></tr></table>
+<table class="rule"><tr><td class="num">1.1.5</td><td>4-10 digit selanjutnya menunjukkan kode produk (disesuaikan dengan jenis sediaan dan merk)</td></tr></table>
 <table class="rule"><tr><td class="num">1.1.6</td><td>Digit selanjutnya menunjukkan penomoran batch.</td></tr></table>
 <p class="line">Nomor Batch adalah <b>{nomor_batch}</b></p>
 <p class="line">Penjelasan Kode :</p>
