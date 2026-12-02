@@ -1743,8 +1743,9 @@ def register_products_routes(
     ):
         """Generate PDF "Sistem Pengkodean Batch" (1 halaman landscape) per produk.
 
-        Input JSON: kode_produk, legenda [{huruf, arti}], kode_sediaan (Heka).
-        Tanggal contoh = kolom ``tanggal_aktif_na`` (fallback 29 Nov 2023), urut=1.
+        Input JSON: kode_produk, legenda [{huruf, arti}], kode_sediaan (Heka),
+        tanggal (opsional, YYYY-MM-DD).
+        Tanggal contoh = ``tanggal`` custom > ``tanggal_aktif_na`` (fallback 29 Nov 2023), urut=1.
         Hasil menimpa ``sistem_penomoran_batch_file_url`` (key storage sama
         dengan upload manual di form edit produk).
         """
@@ -1775,21 +1776,24 @@ def register_products_routes(
             legenda = []
         legenda = [item for item in legenda if isinstance(item, dict)]
         kode_sediaan = str(body.get("kode_sediaan") or "").strip() or None
+        tanggal_custom = str(body.get("tanggal") or "").strip() or None
 
         perusahaan = product.get("perusahaan")
         error = (
             batch_coding_pdf.validasi_kode_produk(kode_produk, perusahaan)
             or batch_coding_pdf.validasi_legenda(legenda)
             or batch_coding_pdf.validasi_kode_sediaan(kode_sediaan, perusahaan)
+            or batch_coding_pdf.validasi_tanggal_custom(tanggal_custom)
         )
         if error:
             raise HTTPException(status_code=400, detail=error)
 
-        # Tanggal contoh: kolom tanggal_aktif_na > fallback (diurus render_pdf).
+        # Tanggal contoh: tanggal_custom > kolom tanggal_aktif_na > fallback (diurus render_pdf).
         product_for_render = product
         company = get_company_info(perusahaan)
         pdf_bytes = batch_coding_pdf.render_pdf(product_for_render, company, kode_produk, legenda,
-                                                 kode_sediaan=kode_sediaan, urut=1)
+                                                 kode_sediaan=kode_sediaan, urut=1,
+                                                 tanggal_custom=tanggal_custom)
         if pdf_bytes is None:
             raise HTTPException(status_code=500, detail="Gagal merender PDF Sistem Pengkodean Batch.")
         _err = validate_pdf_bytes(pdf_bytes, "sistem_penomoran_batch.pdf")
@@ -1811,7 +1815,7 @@ def register_products_routes(
             raise HTTPException(status_code=500, detail="Gagal menyimpan data lampiran ke database.")
 
         nomor = batch_coding_pdf.build_batch_number(
-            batch_coding_pdf.tanggal_untuk_generate(product_for_render.get("tanggal_aktif_na")),
+            batch_coding_pdf.tanggal_untuk_generate(product_for_render.get("tanggal_aktif_na"), tanggal_custom),
             kode_produk, perusahaan, kode_sediaan, urut=1,
         )
         try:

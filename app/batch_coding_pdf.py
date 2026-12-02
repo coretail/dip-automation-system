@@ -7,8 +7,9 @@ Dua format mengikuti PDF referensi (lihat koreksi 2026-11-18):
             + ``KODE`` + ``NN`` tanpa separator, ada tabel lampiran sediaan 01-12.
 
 Kode produk dan legenda diketik manual oleh pengguna (TIDAK disimpan di DB).
-Tanggal contoh diambil dari ``products.tanggal_aktif_na``; bila kosong pakai
-fallback 29 November 2023. Nomor urut selalu 01 ("batch pertama").
+Tanggal contoh dapat diisi manual secara opsional (tidak disimpan di DB);
+bila dikosongkan diambil dari ``products.tanggal_aktif_na`` dengan fallback
+29 November 2023. Nomor urut selalu 01 ("batch pertama").
 
 Hasil diunggah ke bucket ``raw-material-docs`` di key
 ``products/{product_id}/sistem_penomoran_batch.pdf`` (menimpa generate lama),
@@ -182,14 +183,34 @@ def label_sediaan(kode: Optional[str]) -> str:
     return ""
 
 
-def tanggal_untuk_generate(nilai_aktif_na: Optional[str]) -> date:
-    """Pakai ``products.tanggal_aktif_na`` (YYYY-MM-DD); parse defensif,
-    fallback ``FALLBACK_DATE`` (29 November 2023) kalau kosong/tidak valid."""
-    text = (nilai_aktif_na or "").strip()
-    if text:
+def validasi_tanggal_custom(nilai: Optional[str]) -> Optional[str]:
+    """Validasi tanggal contoh custom opsional (YYYY-MM-DD).
+    Kosong/None = valid (pakai default ``tanggal_aktif_na`` / fallback)."""
+    import re
+    text = (nilai or "").strip()
+    if not text:
+        return None
+    if not re.fullmatch(r"\d{4}-\d{2}-\d{2}", text):
+        return "Format tanggal contoh harus YYYY-MM-DD."
+    try:
+        from datetime import datetime as _dt
+        _dt.strptime(text, "%Y-%m-%d").date()
+    except ValueError:
+        return "Tanggal contoh tidak valid."
+    return None
+
+
+def tanggal_untuk_generate(nilai_aktif_na: Optional[str],
+                           tanggal_custom: Optional[str] = None) -> date:
+    """Urutan prioritas: ``tanggal_custom`` (opsional) > ``products.tanggal_aktif_na``
+    > ``FALLBACK_DATE`` (29 November 2023). Parse defensif YYYY-MM-DD / DD/MM/YYYY."""
+    from datetime import datetime as _dt
+    for kandidat in (tanggal_custom, nilai_aktif_na):
+        text = (kandidat or "").strip()
+        if not text:
+            continue
         for fmt in ("%Y-%m-%d", "%d/%m/%Y"):
             try:
-                from datetime import datetime as _dt
                 return _dt.strptime(text[:10], fmt).date()
             except ValueError:
                 continue
@@ -330,14 +351,15 @@ def _lampiran_html() -> str:
 
 
 def render_pdf(product: dict, company: dict, kode_produk: str, legenda: list,
-               kode_sediaan: Optional[str] = None, urut: int = 1) -> Optional[bytes]:
+               kode_sediaan: Optional[str] = None, urut: int = 1,
+               tanggal_custom: Optional[str] = None) -> Optional[bytes]:
     """Render 1 halaman PDF landscape. ``None`` kalau gagal.
 
     ``company`` = ``COMPANY_INFO[perusahaan]`` (di-inject dari main.py).
     """
     perusahaan = (product or {}).get("perusahaan")
     nama = (product or {}).get("nama_produk") or "-"
-    tanggal = tanggal_untuk_generate((product or {}).get("tanggal_aktif_na"))
+    tanggal = tanggal_untuk_generate((product or {}).get("tanggal_aktif_na"), tanggal_custom)
     nomor = build_batch_number(tanggal, kode_produk, perusahaan, kode_sediaan, urut)
     sediaan_label = label_sediaan(kode_sediaan)
     berarti = berarti_lines(nomor, tanggal, nama, perusahaan, sediaan_label, urut)

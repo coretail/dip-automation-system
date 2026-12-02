@@ -77,6 +77,12 @@ def main() -> int:
     check("None -> fallback", bcp.tanggal_untuk_generate(None) == bcp.FALLBACK_DATE)
     check("tidak valid -> fallback", bcp.tanggal_untuk_generate("31-99-2023") == bcp.FALLBACK_DATE)
     check("fallback = 29 Nov 2023", bcp.FALLBACK_DATE == date(2023, 11, 29))
+    check("custom tanggal menimpa tanggal_aktif_na",
+          bcp.tanggal_untuk_generate("2023-04-03", "2026-12-02") == date(2026, 12, 2))
+    check("custom tanggal kosong -> pakai tanggal_aktif_na",
+          bcp.tanggal_untuk_generate("2023-04-03", "") == date(2023, 4, 3))
+    check("custom tanggal & aktif_na kosong -> fallback",
+          bcp.tanggal_untuk_generate("", "") == bcp.FALLBACK_DATE)
     # Nama bulan semua 12 (hardcoded, tidak pakai locale)
     for m, nama in {1: "Januari", 4: "April", 7: "Juli", 12: "Desember"}.items():
         t = date(2023, m, 5)
@@ -98,6 +104,11 @@ def main() -> int:
     check("Heka sediaan '05' valid", bcp.validasi_kode_sediaan("05", "PT Heka") is None)
     check("Heka sediaan '99' ditolak", bcp.validasi_kode_sediaan("99", "PT Heka") is not None)
     check("Erfi sediaan tidak divalidasi", bcp.validasi_kode_sediaan("", "PT Erfi") is None)
+    check("tanggal custom kosong valid", bcp.validasi_tanggal_custom("") is None)
+    check("tanggal custom None valid", bcp.validasi_tanggal_custom(None) is None)
+    check("tanggal custom YYYY-MM-DD valid", bcp.validasi_tanggal_custom("2026-12-02") is None)
+    check("tanggal custom format salah ditolak", bcp.validasi_tanggal_custom("02-12-2026") is not None)
+    check("tanggal custom kalender invalid ditolak", bcp.validasi_tanggal_custom("2026-02-30") is not None)
     check("legenda kosong ditolak", bcp.validasi_legenda([]) is not None)
     check("legenda valid", bcp.validasi_legenda([{"huruf": "U", "arti": "Underarm"}]) is None)
     check("legenda 11 baris ditolak",
@@ -151,6 +162,22 @@ def main() -> int:
         check("Heka memuat batch pertama", "batch pertama" in text)
         check("Heka aturan 4-10 digit", "4-10 digit" in text)
         check("Heka contoh tetap ZZZZ", "DD MM XX 00 ZZZZ 01" in text)
+
+    # --- render PDF dengan tanggal custom (Erfi & Heka) -----------------------
+    pdf_erfi_custom = bcp.render_pdf(produkt_erfi, _company("PT Erfi"), "MPRPDH",
+                                     [{"huruf": "M", "arti": "Men"}],
+                                     tanggal_custom="2026-12-02")
+    if pdf_erfi_custom:
+        _te = (pypdf.PdfReader(__import__("io").BytesIO(pdf_erfi_custom)).pages[0].extract_text() or "").replace("\n", " ")
+        check("Erfi custom date di nomor batch", "26 12 02 MPRPDH 01" in _te)
+        check("Erfi custom date di kalimat Berarti", "02 Desember 2026" in _te)
+    pdf_heka_custom = bcp.render_pdf(produkt_heka, _company("PT Heka"), "UBEB",
+                                     [{"huruf": "U", "arti": "Underarm"}],
+                                     kode_sediaan="05", tanggal_custom="2026-12-02")
+    if pdf_heka_custom:
+        _th = (pypdf.PdfReader(__import__("io").BytesIO(pdf_heka_custom)).pages[0].extract_text() or "").replace("\n", " ")
+        check("Heka custom date di nomor batch", "26120205UBEB01" in _th)
+        check("Heka custom date di kalimat Berarti", "02 Desember 2026" in _th)
 
     # --- kop surat ------------------------------------------------------------
     print("kop:")
