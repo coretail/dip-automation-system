@@ -333,6 +333,7 @@ def _post_edit_args(**overrides):
         "no_notifikasi_file": None,
         "cara_pembuatan_file": None,
         "sistem_penomoran_batch_file": None,
+        "analisa_produk_jadi_file": None,
         "spek_produk_jadi_file": None,
         "spek_pengemas_file": None,
         "laporan_uji_sig_file": None,
@@ -423,6 +424,36 @@ def test_edit_product_route_visible_non_latin1_emdash_succeeds():
     page_resp = asyncio.run(get_fn(get_req, PROD_ID, ADMIN_USER))
     html_body = page_resp.body.decode("utf-8")
     assert expected_msg in html.unescape(html_body)
+
+
+def test_delete_analisa_produk_jadi_file_clears_column_and_redirects_bab3():
+    file_url = (
+        f"https://ci.invalid.supabase.co/storage/v1/object/public/"
+        f"raw-material-docs/products/{PROD_ID}/analisa_produk_jadi.pdf"
+    )
+    initial_row = {
+        "id": PROD_ID,
+        "nama_produk": "Produk Analisa",
+        "perusahaan": "PT Erfi",
+        "is_deleted": False,
+        "analisa_produk_jadi_file_url": file_url,
+    }
+    fake_app, fake_sb, _, logs = _build_products_app(initial_row)
+    removed_paths = []
+    fake_sb.storage = SimpleNamespace(
+        from_=lambda bucket: SimpleNamespace(
+            remove=lambda paths: removed_paths.append((bucket, list(paths))) or []
+        )
+    )
+    del_fn = fake_app.routes[("POST", "/products/{product_id}/delete-file")]
+    req = SimpleNamespace(cookies={}, headers={}, url=SimpleNamespace(path=f"/products/{PROD_ID}/delete-file"))
+    resp = asyncio.run(del_fn(req, PROD_ID, "analisa_produk_jadi_file", ADMIN_USER))
+
+    assert resp.status_code == 303
+    assert resp.headers["location"].endswith(f"/products/{PROD_ID}/edit?tab=bab3")
+    assert fake_sb.updates[-1] == ("products", {"analisa_produk_jadi_file_url": None})
+    assert removed_paths == [("raw-material-docs", [f"products/{PROD_ID}/analisa_produk_jadi.pdf"])]
+    assert logs and logs[-1][1]["changes"] == [{"field": "Analisa Produk Jadi", "note": "File dihapus"}]
 
 
 # ---------------------------------------------------------------------------

@@ -252,10 +252,11 @@ Skema produksi tidak dikelola otomatis. Jalankan file SQL di folder `migration/`
 | 013 | `migration/013_replace_raw_material_components.sql` | Fungsi atomik `replace_raw_material_components` (transaksi DELETE+INSERT komponen INCI) | Edit komponen gagal dengan pesan error dan komponen tidak berubah (fail-safe) |
 | 014 | `migration/014_add_raw_material_journal_link.sql` | Kolom `journal_link` (nullable `text` + CHECK: URL http(s), maks 2048 karakter) di `raw_materials` | Link jurnal/literatur keselamatan bahan baku tidak bisa disimpan lewat form Tambah/Edit Bahan Baku |
 | 015 | `migration/015_add_profile_invite_status.sql` | Kolom `status`, `invited_at`, `invited_by`, `invited_email` di `profiles` + sequence & RPC `next_invite_username()` | Alur undangan user baru (status pending/active & username otomatis) tidak tersedia |
+| 016 | `migration/016_add_analisa_produk_jadi_file_url.sql` | Kolom `analisa_produk_jadi_file_url` (nullable `text`) di `products` | Slot upload PDF "5. Analisa Produk Jadi" PT Erfi tidak bisa disimpan atau dihapus |
 
-> Angka `009` sengaja tidak dipakai (dicadangkan migrasi lain). Semua file SQL dijalankan manual lewat Supabase SQL Editor, staging lebih dulu. Nomor migrasi berikutnya adalah **016**.
+> Angka `009` sengaja tidak dipakai (dicadangkan migrasi lain). Semua file SQL dijalankan manual lewat Supabase SQL Editor (atau Management API atas otorisasi eksplisit), staging lebih dulu. Nomor migrasi berikutnya adalah **017**.
 
-Status eksekusi (per 2026-11-09): 007 dan 013 dikonfirmasi dijalankan; 001-004, 006, 008, 010, 011, 012 "belum diverifikasi: jalankan query pengecekan" (lihat subbagian "Cek status migrasi" di panduan). 005 adalah perubahan data, tidak dapat dibuktikan lewat skema. 014 (`journal_link`) menunggu eksekusi manual staging → produksi sebelum merge PR `feat/rm-journal-link-field`.
+Status eksekusi (per 2026-11-09; diperbarui 2026-12-03): 007 dan 013 dikonfirmasi dijalankan; 001-004, 006, 008, 010, 011, 012 "belum diverifikasi: jalankan query pengecekan" (lihat subbagian "Cek status migrasi" di panduan). 005 adalah perubahan data, tidak dapat dibuktikan lewat skema. 014 (`journal_link`) menunggu eksekusi manual staging → produksi sebelum merge PR `feat/rm-journal-link-field`. 016 (`analisa_produk_jadi_file_url`) diverifikasi dijalankan di staging dan produksi pada 2026-12-03.
 
 ---
 
@@ -357,6 +358,7 @@ Folder `migration/` berisi toolkit bermigrasi data historis (spreadsheet → Sup
 | 011 | `011_add_profile_display_name_and_avatar.sql` | Kolom `display_name`, `avatar_path`, `avatar_updated_at` di `profiles` + CHECK constraint | Nama tampilan & foto profil tidak tersedia |
 | 014 | `014_add_raw_material_journal_link.sql` | Kolom `journal_link` di `raw_materials` (URL http(s) maks 2048) | Form Tambah/Edit Bahan Baku tidak bisa menyimpan link jurnal |
 | 015 | `015_add_profile_invite_status.sql` | Kolom `status`, `invited_at`, `invited_by`, `invited_email` di `profiles` + sequence & RPC `next_invite_username()` | Undangan user baru (pending/active) gagal dijalankan |
+| 016 | `016_add_analisa_produk_jadi_file_url.sql` | Kolom `analisa_produk_jadi_file_url` (nullable `text`) di `products` | Upload/hapus PDF "5. Analisa Produk Jadi" PT Erfi gagal; nomor berikutnya **017** |
 
 ### Skrip migrasi & rollback
 

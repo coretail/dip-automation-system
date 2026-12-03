@@ -1324,6 +1324,7 @@ def register_products_routes(
         # File Bab 3
         cara_pembuatan_file: UploadFile = File(None),
         sistem_penomoran_batch_file: UploadFile = File(None),
+        analisa_produk_jadi_file: UploadFile = File(None),
         spek_produk_jadi_file: UploadFile = File(None),
         spek_pengemas_file: UploadFile = File(None),
         laporan_uji_sig_file: UploadFile = File(None),
@@ -1458,6 +1459,7 @@ def register_products_routes(
             # Bab 3
             "cara_pembuatan_file_url": (cara_pembuatan_file, "cara_pembuatan"),
             "sistem_penomoran_batch_file_url": (sistem_penomoran_batch_file, "sistem_penomoran_batch"),
+            "analisa_produk_jadi_file_url": (analisa_produk_jadi_file, "analisa_produk_jadi"),
             "spek_produk_jadi_file_url": (spek_produk_jadi_file, "spek_produk_jadi"),
             "spek_pengemas_file_url": (spek_pengemas_file, "spek_pengemas"),
             "laporan_uji_sig_file_url": (laporan_uji_sig_file, "laporan_uji_sig"),
@@ -1562,6 +1564,7 @@ def register_products_routes(
             "no_notifikasi_file_url": "File No. Notifikasi",
             "cara_pembuatan_file_url": "File Cara Pembuatan",
             "sistem_penomoran_batch_file_url": "File Sistem Penomoran Batch",
+            "analisa_produk_jadi_file_url": "File Analisa Produk Jadi",
             "spek_produk_jadi_file_url": "File Spek Produk Jadi",
             "spek_pengemas_file_url": "File Spek Pengemas",
             "laporan_uji_sig_file_url": "File Laporan Uji SIG",
@@ -1619,6 +1622,7 @@ def register_products_routes(
             "no_notifikasi_file": "Surat No. Notifikasi BPOM",
             "cara_pembuatan_file": "Ringkasan Cara Pembuatan Kosmetik",
             "sistem_penomoran_batch_file": "Sistem Penomoran Batch Spesifik",
+            "analisa_produk_jadi_file": "Analisa Produk Jadi",
             "spek_produk_jadi_file": "SAPJ dan Spesifikasi Produk Jadi",
             "spek_pengemas_file": "Spesifikasi Bahan Pengemas",
             "laporan_uji_sig_file": "Laporan Hasil Uji Lab Eksternal / SIG",
@@ -1719,7 +1723,8 @@ def register_products_routes(
             if name == "no_notifikasi_file":
                 return "bab1"
             if name in {
-                "cara_pembuatan_file", "sistem_penomoran_batch_file", "spek_produk_jadi_file",
+                "cara_pembuatan_file", "sistem_penomoran_batch_file",
+                "analisa_produk_jadi_file", "spek_produk_jadi_file",
                 "spek_pengemas_file", "laporan_uji_sig_file", "protokol_stabilitas_file",
                 "hasil_stabilitas_file",
             }:

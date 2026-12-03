@@ -39,6 +39,7 @@ URL_COLUMNS = [
     ("cpkb_raw_material", "file_url"),
     ("nib_documents", "file_url"),
     ("product_batches", "coa_file_url"),
+    ("products", "analisa_produk_jadi_file_url"),
     ("products", "cara_pembuatan_file_url"),
     ("products", "data_klaim_file_url"),
     ("products", "desain_primer_file_url"),
