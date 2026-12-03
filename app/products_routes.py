@@ -17,6 +17,7 @@ from app.excel_generator import XLSX_MIME, build_formula_workbook
 from app import object_store
 from app.file_validation import validate_pdf_bytes
 from app.flash_cookie import clean_visible_text, delete_flash_cookie, get_flash_cookie, set_flash_cookie
+from app.pdf_assets import company_logo_image
 from app.product_attachments_routes import LAMPIRAN_CATEGORIES
 from app.security import assert_same_tenant
 from app.variant_components import prepare_line_preview
@@ -1028,8 +1029,8 @@ def register_products_routes(
                 i = j
             section["rows"] = grouped_rows
 
-        company = get_company_info(product["perusahaan"])
-        company["logo_width"] = _logo_render_width(company["logo"])
+        # Salinan: jangan memutasi dict global COMPANY_INFO secara in-place.
+        company = {**get_company_info(product["perusahaan"])}
 
         tanggal_disetujui_formatted = format_date_id(spec["tanggal_disetujui"]) if spec["tanggal_disetujui"] else "-"
 
@@ -1037,6 +1038,7 @@ def register_products_routes(
             "product": product,
             "spec": spec,
             "company": company,
+            "logo_image": company_logo_image(company),
             "tanggal_disetujui_formatted": tanggal_disetujui_formatted,
         }
 

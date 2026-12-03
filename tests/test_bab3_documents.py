@@ -1,10 +1,14 @@
-"""Unit & static checks for Bab III document mapping, checklist, and template links."""
+"""Unit & static checks for Bab III document mapping, checklist, template links, and finished-spec logo."""
 from __future__ import annotations
 
+import asyncio
+import io
+import logging
 import os
 import re
 import sys
 from pathlib import Path
+from types import SimpleNamespace
 
 ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
@@ -15,9 +19,15 @@ os.environ.setdefault("SUPABASE_SERVICE_ROLE_KEY", "ci-dummy-service-role-key")
 os.environ.setdefault("SUPABASE_KEY", "ci-dummy-anon-key")
 os.environ.setdefault("STORAGE_BACKEND", "supabase")
 
+from fastapi.templating import Jinja2Templates  # noqa: E402
 from jinja2 import Environment, FileSystemLoader  # noqa: E402
+from PIL import Image  # noqa: E402
+from pypdf import PdfReader  # noqa: E402
+from xhtml2pdf import pisa  # noqa: E402
 
 from app.dip_documents import _bab3_attachment_sources  # noqa: E402
+from app.pdf_assets import FINISHED_SPEC_LOGO_HEIGHT_PT, company_logo_image  # noqa: E402
+from app.products_routes import register_products_routes  # noqa: E402
 
 
 def _render_bab3_checklist(perusahaan: str, product: dict, finished_spec=None, company_sop=None) -> str:
@@ -142,6 +152,165 @@ def test_static_template_and_dip_documents_invariants():
     dip_docs_src = (ROOT / "app" / "dip_documents.py").read_text(encoding="utf-8")
     assert '"product_batches"' not in dip_docs_src
     assert '"latest_batch"' not in dip_docs_src
+
+    main_src = (ROOT / "app" / "main.py").read_text(encoding="utf-8")
+    assert "import tempfile" not in main_src
+    assert "NamedTemporaryFile" not in main_src
+
+
+def test_company_logo_image_erfi_heka_and_edge_cases():
+    static_images = (ROOT / "app" / "static" / "images").resolve()
+    for fname in ("logo_erfi.png", "logo_heka.png"):
+        uri = f"/static/images/{fname}"
+        info = company_logo_image({"logo": uri})
+        assert info is not None, f"Expected logo info for {uri}"
+        src_path = Path(info["src"]).resolve()
+        assert src_path.is_absolute() and src_path.is_file()
+        assert src_path.parent == static_images
+        with Image.open(src_path) as img:
+            px_w, px_h = img.size
+        assert info["height"] == round(FINISHED_SPEC_LOGO_HEIGHT_PT, 1)
+        assert info["width"] == round(FINISHED_SPEC_LOGO_HEIGHT_PT * px_w / px_h, 1)
+
+    assert company_logo_image(None) is None
+    assert company_logo_image({}) is None
+    assert company_logo_image({"logo": "https://evil.example/logo.png"}) is None
+    assert company_logo_image({"logo": "/static/images/tidak_ada.png"}) is None
+
+
+def test_finished_spec_pdf_embeds_logo_image_without_resource_policy_block():
+    company = {
+        "nama": "PT. ERFI KARYA ABADI",
+        "logo": "/static/images/logo_erfi.png",
+        "alamat": "Jl. Kampung Klapanunggal, Bogor",
+        "email": "info@erfi.example",
+        "website": "erfi.example",
+    }
+    logo_image = company_logo_image(company)
+    assert logo_image is not None
+
+    env = Environment(loader=FileSystemLoader(str(ROOT / "app" / "templates")))
+    template = env.get_template("finished_spec_pdf.html")
+    html_out = template.render({
+        "product": {"nama_produk": "Serum Uji Logo"},
+        "spec": {
+            "kode_produk": "ERF-001",
+            "kota_persetujuan": "Bogor",
+            "disetujui_oleh": "QC Manager",
+            "sections": [
+                {
+                    "title": "Pemerian",
+                    "rows": [{"parameter": "Bentuk", "spesifikasi": "Cairan", "metode": "Visual", "rowspan": 1}],
+                }
+            ],
+        },
+        "company": company,
+        "logo_image": logo_image,
+        "tanggal_disetujui_formatted": "3 Desember 2026",
+    })
+
+    records: list[str] = []
+
+    class _CaptureHandler(logging.Handler):
+        def emit(self, record):
+            records.append(self.format(record))
+
+    xh_logger = logging.getLogger("xhtml2pdf")
+    handler = _CaptureHandler()
+    xh_logger.addHandler(handler)
+    try:
+        out_io = io.BytesIO()
+        pdf = pisa.CreatePDF(io.BytesIO(html_out.encode("UTF-8")), dest=out_io, encoding="UTF-8")
+    finally:
+        xh_logger.removeHandler(handler)
+
+    assert not pdf.err, f"xhtml2pdf error: {pdf.err}"
+    assert not any("resource policy" in msg.lower() for msg in records), f"Blocked by resource policy: {records}"
+
+    reader = PdfReader(io.BytesIO(out_io.getvalue()))
+    assert len(reader.pages) >= 1
+    assert len(reader.pages[0].images) >= 1, "Page 1 of finished_spec_pdf must embed at least 1 logo image XObject"
+
+
+def test_download_finished_spec_does_not_mutate_shared_company_info():
+    shared_erfi = {
+        "nama": "PT. ERFI KARYA ABADI",
+        "logo": "/static/images/logo_erfi.png",
+        "alamat": "Jl. Test",
+        "email": "a@b.c",
+        "website": "erfi.example",
+    }
+
+    class _FakeQuery:
+        def __init__(self, table_name):
+            self.table_name = table_name
+
+        def select(self, *a, **k):
+            return self
+
+        def eq(self, *a, **k):
+            return self
+
+        def single(self):
+            return self
+
+        def execute(self):
+            if self.table_name == "products":
+                return SimpleNamespace(data={"nama_produk": "Serum Uji", "perusahaan": "PT Erfi"})
+            if self.table_name == "product_finished_specs":
+                return SimpleNamespace(data=[{
+                    "kode_produk": "K1",
+                    "tanggal_disetujui": None,
+                    "kota_persetujuan": "Bogor",
+                    "disetujui_oleh": "QC",
+                    "sections": [],
+                }])
+            return SimpleNamespace(data=[])
+
+    class _FakeSupabase:
+        def table(self, name):
+            return _FakeQuery(name)
+
+    class _FakeApp:
+        def __init__(self):
+            self.routes = {}
+
+        def _reg(self, method, path):
+            def dec(fn):
+                self.routes[(method, path)] = fn
+                return fn
+            return dec
+
+        def get(self, path, **k):
+            return self._reg("GET", path)
+
+        def post(self, path, **k):
+            return self._reg("POST", path)
+
+    fake_app = _FakeApp()
+    tpl = Jinja2Templates(directory=str(ROOT / "app" / "templates"))
+    register_products_routes(
+        fake_app,
+        get_current_user=lambda: {"id": "u1", "role": "admin", "perusahaan": "PT Erfi"},
+        supabase=_FakeSupabase(),
+        templates=tpl,
+        log_activity=lambda *a, **k: None,
+        compute_status_na=lambda *a, **k: {},
+        get_company_info=lambda _p: shared_erfi,
+        format_date_id=lambda _d: "-",
+        get_ed_notification_count=lambda *a, **k: 0,
+        COMPANY_INFO={"PT Erfi": shared_erfi},
+        slugify=lambda v: "serum-uji",
+        _resolve_variant_components=lambda *a, **k: [],
+        _flag_bahan_aktif=lambda *a, **k: False,
+        _build_diff_changes=lambda *a, **k: [],
+        _logo_render_width=lambda *a, **k: 100,
+        _pdf_link_callback=lambda uri, rel: uri,
+    )
+    fn = fake_app.routes[("GET", "/products/{product_id}/finished-spec/download")]
+    resp = asyncio.run(fn("prod-1", {"id": "u1", "role": "admin", "perusahaan": "PT Erfi"}))
+    assert resp.status_code == 200
+    assert "logo_width" not in shared_erfi
 
 
 def main() -> int:

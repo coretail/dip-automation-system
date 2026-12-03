@@ -40,9 +40,12 @@
 <body>
     <table style="width: 100%; border-collapse: collapse; border: none; margin-bottom: 10px;">
         <tr style="border: none;">
-            <td style="border: none; width: {{ company.logo_width + 2 }}px; vertical-align: middle; padding: 0;">
-                <img src="{{ company.logo }}" style="height: 55px; width: auto;">
+            {% if logo_image %}
+            <td style="border: none; width: {{ logo_image.width + 4 }}pt; vertical-align: middle; padding: 0;">
+                <img src="{{ logo_image.src }}" alt="Logo {{ company.nama }}"
+                     style="width: {{ logo_image.width }}pt; height: {{ logo_image.height }}pt;">
             </td>
+            {% endif %}
             <td style="border: none; vertical-align: middle; padding-left: 10px;">
                 <p class="company-addr">
                     {{ company.alamat }}<br>
