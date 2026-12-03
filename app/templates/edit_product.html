@@ -786,6 +786,7 @@
             </div>
             {% endif %}
             {% if product.perusahaan == 'PT Erfi' %}
+            {{ pdf_upload_card('5. Analisa Produk Jadi', 'analisa_produk_jadi_file', product.analisa_produk_jadi_file_url) }}
             <div class="p-4 bg-gray-50 rounded-lg border border-gray-200">
                 <div class="flex items-center justify-between mb-2 gap-2">
                     <label class="block text-sm font-semibold text-gray-900">6a. Spesifikasi Produk Jadi</label>

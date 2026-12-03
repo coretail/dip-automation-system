@@ -145,6 +145,26 @@ def test_static_template_and_dip_documents_invariants():
     edit_html = (ROOT / "app" / "templates" / "edit_product.html").read_text(encoding="utf-8")
     assert "'6b. Spesifikasi Bahan Pengemas' if product.perusahaan == 'PT Erfi' else '6. Spesifikasi Bahan Pengemas'" in edit_html
 
+    erfi_start = edit_html.index("{% if product.perusahaan == 'PT Erfi' %}")
+    erfi_else = edit_html.index("{% else %}", erfi_start)
+    erfi_end = edit_html.index("{% endif %}", erfi_else)
+    erfi_block = edit_html[erfi_start:erfi_else]
+    heka_block = edit_html[erfi_else:erfi_end]
+    analisa_card = "pdf_upload_card('5. Analisa Produk Jadi', 'analisa_produk_jadi_file', product.analisa_produk_jadi_file_url)"
+    assert analisa_card in erfi_block
+    assert erfi_block.index(analisa_card) < erfi_block.index("6a. Spesifikasi Produk Jadi")
+    assert "analisa_produk_jadi_file" not in heka_block
+
+    audit_src = (ROOT / "migration" / "audit_storage.py").read_text(encoding="utf-8")
+    backfill_src = (ROOT / "migration" / "backfill_r2_urls.py").read_text(encoding="utf-8")
+    col_entry = '("products", "analisa_produk_jadi_file_url")'
+    assert col_entry in audit_src
+    assert col_entry in backfill_src
+
+    sql_016 = (ROOT / "migration" / "016_add_analisa_produk_jadi_file_url.sql").read_text(encoding="utf-8")
+    assert "ADD COLUMN IF NOT EXISTS analisa_produk_jadi_file_url text" in sql_016
+    assert "NOTIFY pgrst, 'reload schema';" in sql_016
+
     form_html = (ROOT / "app" / "templates" / "finished_spec_form.html").read_text(encoding="utf-8")
     assert 'href="/products/{{ product.id }}/edit"' not in form_html
     assert form_html.count('href="/products/{{ product.id }}/edit?tab=bab3"') >= 2
