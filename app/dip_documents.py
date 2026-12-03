@@ -95,6 +95,30 @@ def _safe_zip_name(name: str) -> str:
     return name or "Tanpa_Nama"
 
 
+def _bab3_attachment_sources(perusahaan, product, company_sop, finished_spec_pdf_bytes=None):
+    """Urutan lampiran PDF Bab III (Poin 2..10). Item None dilewati saat merge."""
+    if perusahaan == "PT Erfi":
+        # Poin 5: upload Analisa Produk Jadi (kolom dari migrasi 016).
+        # Poin 6a: satu sumber saja. PDF upload diprioritaskan, form generator jadi fallback.
+        poin5_sapj = product.get("analisa_produk_jadi_file_url")
+        poin6a_spj = product.get("spek_produk_jadi_file_url") or finished_spec_pdf_bytes
+    else:
+        poin5_sapj = product.get("spek_produk_jadi_file_url")
+        poin6a_spj = None
+    return [
+        product.get("cara_pembuatan_file_url"),          # Poin 2
+        company_sop.get("protap_no_batch_url"),          # Poin 3
+        product.get("sistem_penomoran_batch_file_url"),  # Poin 4
+        poin5_sapj,                                      # Poin 5 (SAPJ/CoA)
+        poin6a_spj,                                      # Poin 6a (SPJ)
+        product.get("spek_pengemas_file_url"),           # Poin 6b
+        product.get("laporan_uji_sig_file_url"),         # Poin 7
+        company_sop.get("protap_pemeriksaan_fg_url"),    # Poin 8
+        product.get("protokol_stabilitas_file_url"),     # Poin 9
+        product.get("hasil_stabilitas_file_url"),        # Poin 10
+    ]
+
+
 def register_dip_document_routes(
     app,
     get_current_user,
@@ -731,20 +755,6 @@ def register_dip_document_routes(
         except Exception as e:
             print(f"[WARNING] Gagal/belum ada data company_sop_documents: {e}")
 
-        # 4. AMBIL BATCH PRODUK JADI TERBARU (POIN 5) - Safe Fallback
-        latest_batch = {}
-        try:
-            batch_resp = supabase.table("product_batches") \
-                .select("*") \
-                .eq("product_id", product_id) \
-                .order("created_at", desc=True) \
-                .limit(1) \
-                .execute()
-            if batch_resp.data and len(batch_resp.data) > 0:
-                latest_batch = batch_resp.data[0]
-        except Exception as e:
-            print(f"[WARNING] Gagal/belum ada data product_batches: {e}")
-
         # NEW: Fetch Finished Product Specification (for dynamic PDF generation and checklist status)
         finished_spec = None
         try:
@@ -769,7 +779,6 @@ def register_dip_document_routes(
             "perusahaan": perusahaan,
             "company": {**company, "logo_width": _logo_render_width(company.get("logo"))},
             "company_sop": company_sop,
-            "latest_batch": latest_batch,
             "processed_formula": processed_formula,
             "formula_total_percent": formula_total_percent,
             "kop_image": _kop_image(company),
@@ -792,9 +801,9 @@ def register_dip_document_routes(
         for page in cover_reader.pages:
             pdf_writer.add_page(page)
 
-        # Generate finished spec PDF bytes if finished_spec data exists
+        # Generate finished spec PDF bytes hanya bila dipakai sebagai fallback 6a PT Erfi
         finished_spec_pdf_bytes = None
-        if finished_spec:
+        if perusahaan == "PT Erfi" and finished_spec and not product.get("spek_produk_jadi_file_url"):
             try:
                 tanggal_disetujui_formatted = format_date_id(finished_spec["tanggal_disetujui"]) if finished_spec.get("tanggal_disetujui") else "-"
                 for section in finished_spec.get("sections", []):
@@ -836,29 +845,9 @@ def register_dip_document_routes(
             except Exception as e:
                 print(f"[BAB 3 FINISHED SPEC PDF ERROR] Gagal generate spek produk jadi: {e}")
 
-        # PT Erfi dapat memilih sumber spesifikasi produk jadi: form generator
-        # mengisi SAPJ (poin 5), atau PDF manual mengisi SPJ (poin 6a).
-        # Keduanya tidak dilampirkan bersamaan agar pilihan user tetap tunggal.
-        if perusahaan == 'PT Erfi':
-            uploaded_finished_spec = product.get("spek_produk_jadi_file_url")
-            poin5_sapj = None if uploaded_finished_spec else finished_spec_pdf_bytes
-            poin6a_spj = uploaded_finished_spec
-        else:
-            poin5_sapj = product.get("spek_produk_jadi_file_url")
-            poin6a_spj = None  
-
-        attachments = [
-            product.get("cara_pembuatan_file_url"),              # Poin 2
-            company_sop.get("protap_no_batch_url"),              # Poin 3
-            product.get("sistem_penomoran_batch_file_url"),      # Poin 4
-            poin5_sapj,                                           # Poin 5 (SAPJ)
-            poin6a_spj,                                           # Poin 6a (SPJ)
-            product.get("spek_pengemas_file_url"),               # Poin 6b
-            product.get("laporan_uji_sig_file_url"),             # Poin 7
-            company_sop.get("protap_pemeriksaan_fg_url"),        # Poin 8
-            product.get("protokol_stabilitas_file_url"),         # Poin 9
-            product.get("hasil_stabilitas_file_url"),            # Poin 10
-        ]
+        attachments = _bab3_attachment_sources(
+            perusahaan, product, company_sop, finished_spec_pdf_bytes
+        )
 
         async with httpx.AsyncClient() as client:
             for item in attachments:

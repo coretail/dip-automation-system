@@ -1,23 +1,73 @@
 <!DOCTYPE html>
 <html>
+
 <head>
     <meta charset="UTF-8">
     <style>
-        body { font-family: Helvetica, sans-serif; font-size: 10pt; color: #1a1a1a; }
-        h1 { font-size: 14pt; margin-bottom: 2px; }
-        h2 { font-size: 12pt; margin-top: 18px; margin-bottom: 6px; border-bottom: 1px solid #444; padding-bottom: 3px; }
-        p.subtitle { font-size: 9pt; color: #555; margin-top: 0; }
-        table { width: 100%; border-collapse: collapse; margin-bottom: 10px; }
-        td, th { border: 1px solid #999; padding: 5px 7px; font-size: 9pt; text-align: left; vertical-align: top; }
-        th { background-color: #eeeeee; }
-        .status-ok { color: #059669; font-weight: bold; }
-        .status-empty { color: #dc2626; font-style: italic; }
-        .page-break { page-break-before: always; }
+        body {
+            font-family: Helvetica, sans-serif;
+            font-size: 10pt;
+            color: #1a1a1a;
+        }
+
+        h1 {
+            font-size: 14pt;
+            margin-bottom: 2px;
+        }
+
+        h2 {
+            font-size: 12pt;
+            margin-top: 18px;
+            margin-bottom: 6px;
+            border-bottom: 1px solid #444;
+            padding-bottom: 3px;
+        }
+
+        p.subtitle {
+            font-size: 9pt;
+            color: #555;
+            margin-top: 0;
+        }
+
+        table {
+            width: 100%;
+            border-collapse: collapse;
+            margin-bottom: 10px;
+        }
+
+        td,
+        th {
+            border: 1px solid #999;
+            padding: 5px 7px;
+            font-size: 9pt;
+            text-align: left;
+            vertical-align: top;
+        }
+
+        th {
+            background-color: #eeeeee;
+        }
+
+        .status-ok {
+            color: #059669;
+            font-weight: bold;
+        }
+
+        .status-empty {
+            color: #dc2626;
+            font-style: italic;
+        }
+
+        .page-break {
+            page-break-before: always;
+        }
     </style>
 </head>
+
 <body>
     <h1>BAB III — MUTU PRODUK JADI (FINISHED GOODS QUALITY)</h1>
-    <p class="subtitle">Produk: <strong>{{ product.nama_produk or '-' }}</strong> &nbsp;|&nbsp; Perusahaan: {{ company.nama or '-' }}</p>
+    <p class="subtitle">Produk: <strong>{{ product.nama_produk or '-' }}</strong> &nbsp;|&nbsp; Perusahaan: {{
+        company.nama or '-' }}</p>
 
     <h2>A. Checklist Kelengkapan Data</h2>
     <table>
@@ -33,8 +83,14 @@
             <tr><td>2</td><td>Ringkasan Cara Pembuatan Kosmetik</td><td class="{{ 'status-ok' if product.cara_pembuatan_file_url else 'status-empty' }}">{{ 'Terlampir' if product.cara_pembuatan_file_url else 'Belum Ada' }}</td></tr>
             <tr><td>3</td><td>Protap No Batch Perusahaan</td><td class="{{ 'status-ok' if company_sop.protap_no_batch_url else 'status-empty' }}">{{ 'Terlampir' if company_sop.protap_no_batch_url else 'Belum Ada' }}</td></tr>
             <tr><td>4</td><td>Sistem Penomoran Batch Spesifik</td><td class="{{ 'status-ok' if product.sistem_penomoran_batch_file_url else 'status-empty' }}">{{ 'Terlampir' if product.sistem_penomoran_batch_file_url else 'Belum Ada' }}</td></tr>
-            {% set sapj_ok = (perusahaan == 'PT Erfi' and finished_spec) or (perusahaan != 'PT Erfi' and product.spek_produk_jadi_file_url) %}
-            {% set spj_ok = (perusahaan == 'PT Erfi' and product.spek_produk_jadi_file_url) or (perusahaan != 'PT Erfi' and product.spek_produk_jadi_file_url) %}
+            {% if perusahaan == 'PT Erfi' %}
+                {# Poin 5 = upload Analisa Produk Jadi; Poin 6a = upload PDF ATAU form generator #}
+                {% set sapj_ok = product.analisa_produk_jadi_file_url %}
+                {% set spj_ok = product.spek_produk_jadi_file_url or finished_spec %}
+            {% else %}
+                {% set sapj_ok = product.spek_produk_jadi_file_url %}
+                {% set spj_ok = product.spek_produk_jadi_file_url %}
+            {% endif %}
             <tr><td>5</td><td>Sertifikat Analisa (CoA) Produk Jadi</td><td class="{{ 'status-ok' if sapj_ok else 'status-empty' }}">{{ 'Terlampir' if sapj_ok else 'Belum Ada' }}</td></tr>
             <tr><td>6a</td><td>Spesifikasi Produk Jadi</td><td class="{{ 'status-ok' if spj_ok else 'status-empty' }}">{{ 'Terlampir' if spj_ok else 'Belum Ada' }}</td></tr>
             <tr><td>6b</td><td>Spesifikasi Bahan Pengemas</td><td class="{{ 'status-ok' if product.spek_pengemas_file_url else 'status-empty' }}">{{ 'Terlampir' if product.spek_pengemas_file_url else 'Belum Ada' }}</td></tr>
@@ -53,40 +109,69 @@
     {% if kop_image %}
     <div style="text-align: center; margin-bottom: 14px;">
         <img src="{{ kop_image.src }}" alt="Kop Surat {{ kop_image.name }}"
-             style="width: {{ kop_image.width }}pt; height: {{ kop_image.height }}pt;">
+            style="width: {{ kop_image.width }}pt; height: {{ kop_image.height }}pt;">
     </div>
     {% else %}
     <!-- Fallback: kop teks kalau file gambar kop tidak tersedia -->
     <div style="border-bottom: 2.5px solid #f97316; padding-bottom: 6px; margin-bottom: 12px;">
-        <table style="width: 100%; border: none; margin: 0; padding: 0; border-collapse: collapse;"><tr style="border: none;"><td style="border: none; vertical-align: middle; padding: 0;">
-        <div>
-            <h2 style="margin: 0; font-size: 11pt; font-weight: bold; color: #111827; text-transform: uppercase;">
-                {% if product.perusahaan == 'PT Heka' %}PT. HARAKA ERFI KOSMETINDO ABADI{% else %}PT. ERFI KARYA ABADI{% endif %}
-            </h2>
-            <p style="margin: 2px 0 0 0; font-size: 7.5pt; color: #4b5563; line-height: 1.2;">
-                {{ company.alamat or 'Jl. Kampung Klapanunggal, Bogor, Indonesia' }}<br>
-                Email: {{ company.email or '-' }}
-            </p>
-        </div></td></tr></table>
+        <table style="width: 100%; border: none; margin: 0; padding: 0; border-collapse: collapse;">
+            <tr style="border: none;">
+                <td style="border: none; vertical-align: middle; padding: 0;">
+                    <div>
+                        <h2
+                            style="margin: 0; font-size: 11pt; font-weight: bold; color: #111827; text-transform: uppercase;">
+                            {% if product.perusahaan == 'PT Heka' %}PT. HARAKA ERFI KOSMETINDO ABADI{% else %}PT. ERFI
+                            KARYA ABADI{% endif %}
+                        </h2>
+                        <p style="margin: 2px 0 0 0; font-size: 7.5pt; color: #4b5563; line-height: 1.2;">
+                            {{ company.alamat or 'Jl. Kampung Klapanunggal, Bogor, Indonesia' }}<br>
+                            Email: {{ company.email or '-' }}
+                        </p>
+                    </div>
+                </td>
+            </tr>
+        </table>
     </div>
     {% endif %}
 
     <!-- JUDUL DOKUMEN FORMULA -->
     <div style="text-align: center; margin-bottom: 12px;">
-        <h2 style="font-size: 11pt; font-weight: bold; text-decoration: underline; margin: 0; text-transform: uppercase;">
+        <h2
+            style="font-size: 11pt; font-weight: bold; text-decoration: underline; margin: 0; text-transform: uppercase;">
             FORMULA KUALITATIF & KUANTITATIF
         </h2>
     </div>
 
     <!-- INFO DETAIL PRODUK -->
     <table style="width: 100%; border: none; margin-bottom: 12px; font-size: 8.5pt;">
-        <tr style="border: none;"><td style="width: 130px; border: none; font-weight: bold;">Nama Produk</td><td style="border: none;">: {{ product.nama_produk or '-' }}</td></tr>
-        <tr style="border: none;"><td style="border: none; font-weight: bold;">Warna</td><td style="border: none;">: {{ product.warna or '-' }}</td></tr>
-        <tr style="border: none;"><td style="border: none; font-weight: bold;">Sediaan</td><td style="border: none;">: {{ product.sediaan or '-' }}</td></tr>
-        <tr style="border: none;"><td style="border: none; font-weight: bold;">Kemasan</td><td style="border: none;">: {{ product.kemasan or '-' }}</td></tr>
-        <tr style="border: none;"><td style="border: none; font-weight: bold;">Netto</td><td style="border: none;">: {{ product.netto or '-' }}</td></tr>
-        <tr style="border: none;"><td style="border: none; font-weight: bold;">Nama Customer</td><td style="border: none;">: {{ product.nama_customer or '-' }}</td></tr>
-        <tr style="border: none;"><td style="border: none; font-weight: bold;">Tanggal Acc Sampel</td><td style="border: none;">: {{ product.acc_sampel or '-' }}</td></tr>
+        <tr style="border: none;">
+            <td style="width: 130px; border: none; font-weight: bold;">Nama Produk</td>
+            <td style="border: none;">: {{ product.nama_produk or '-' }}</td>
+        </tr>
+        <tr style="border: none;">
+            <td style="border: none; font-weight: bold;">Warna</td>
+            <td style="border: none;">: {{ product.warna or '-' }}</td>
+        </tr>
+        <tr style="border: none;">
+            <td style="border: none; font-weight: bold;">Sediaan</td>
+            <td style="border: none;">: {{ product.sediaan or '-' }}</td>
+        </tr>
+        <tr style="border: none;">
+            <td style="border: none; font-weight: bold;">Kemasan</td>
+            <td style="border: none;">: {{ product.kemasan or '-' }}</td>
+        </tr>
+        <tr style="border: none;">
+            <td style="border: none; font-weight: bold;">Netto</td>
+            <td style="border: none;">: {{ product.netto or '-' }}</td>
+        </tr>
+        <tr style="border: none;">
+            <td style="border: none; font-weight: bold;">Nama Customer</td>
+            <td style="border: none;">: {{ product.nama_customer or '-' }}</td>
+        </tr>
+        <tr style="border: none;">
+            <td style="border: none; font-weight: bold;">Tanggal Acc Sampel</td>
+            <td style="border: none;">: {{ product.acc_sampel or '-' }}</td>
+        </tr>
     </table>
 
     <!-- TABEL FORMULA LENGKAP
@@ -104,31 +189,51 @@
         </colgroup>
         <thead>
             <tr>
-                <th style="border: 1px solid #444; padding: 4px 6px; text-align: center; background-color: {{ '#DCE6F1' if is_heka else '#FFCC99' }};">Nama Dagang</th>
-                <th style="border: 1px solid #444; padding: 4px 6px; text-align: center; background-color: {{ '#DCE6F1' if is_heka else '#FFCC99' }};">Ingredients</th>
-                <th style="border: 1px solid #444; padding: 4px 6px; text-align: center; background-color: {{ '#DCE6F1' if is_heka else '#FFCC99' }};">Function</th>
-                <th style="border: 1px solid #444; padding: 4px 6px; text-align: center; background-color: {{ '#DCE6F1' if is_heka else '#FFCC99' }};">% w/w</th>
+                <th
+                    style="border: 1px solid #444; padding: 4px 6px; text-align: center; background-color: {{ '#DCE6F1' if is_heka else '#FFCC99' }};">
+                    Nama Dagang</th>
+                <th
+                    style="border: 1px solid #444; padding: 4px 6px; text-align: center; background-color: {{ '#DCE6F1' if is_heka else '#FFCC99' }};">
+                    Ingredients</th>
+                <th
+                    style="border: 1px solid #444; padding: 4px 6px; text-align: center; background-color: {{ '#DCE6F1' if is_heka else '#FFCC99' }};">
+                    Function</th>
+                <th
+                    style="border: 1px solid #444; padding: 4px 6px; text-align: center; background-color: {{ '#DCE6F1' if is_heka else '#FFCC99' }};">
+                    % w/w</th>
             </tr>
         </thead>
         <tbody>
             {% for item in processed_formula %}
-                {% for comp in item.compositions %}
-                {% set aktif = comp.is_bahan_aktif %}
-                <tr>
-                    {% if loop.first %}
-                    <td rowspan="{{ item.row_span }}" style="border: 1px solid #444; padding: 4px 6px; vertical-align: top;{{ ' font-weight: bold;' if aktif }}">{{ item.nama_dagang }}</td>
-                    {% endif %}
-                    <td style="border: 1px solid #444; padding: 4px 6px; text-align: left; vertical-align: top;{{ ' background-color: #FFFF00; font-weight: bold;' if aktif }}">{{ comp.ingredient }}</td>
-                    <td style="border: 1px solid #444; padding: 4px 6px; text-align: center; vertical-align: top;{{ ' background-color: #FFFF00; font-weight: bold;' if aktif }}">{{ comp.function }}</td>
-                    <td style="border: 1px solid #444; padding: 4px 6px; text-align: right; vertical-align: top;{{ ' background-color: #FFFF00; font-weight: bold;' if aktif }}">{{ '%.4f'|format(comp.percent|float) }}</td>
-                </tr>
-                {% endfor %}
+            {% for comp in item.compositions %}
+            {% set aktif = comp.is_bahan_aktif %}
+            <tr>
+                {% if loop.first %}
+                <td rowspan="{{ item.row_span }}"
+                    style="border: 1px solid #444; padding: 4px 6px; vertical-align: top;{{ ' font-weight: bold;' if aktif }}">
+                    {{ item.nama_dagang }}</td>
+                {% endif %}
+                <td
+                    style="border: 1px solid #444; padding: 4px 6px; text-align: left; vertical-align: top;{{ ' background-color: #FFFF00; font-weight: bold;' if aktif }}">
+                    {{ comp.ingredient }}</td>
+                <td
+                    style="border: 1px solid #444; padding: 4px 6px; text-align: center; vertical-align: top;{{ ' background-color: #FFFF00; font-weight: bold;' if aktif }}">
+                    {{ comp.function }}</td>
+                <td
+                    style="border: 1px solid #444; padding: 4px 6px; text-align: right; vertical-align: top;{{ ' background-color: #FFFF00; font-weight: bold;' if aktif }}">
+                    {{ '%.4f'|format(comp.percent|float) }}</td>
+            </tr>
+            {% endfor %}
             {% endfor %}
         </tbody>
         <tfoot>
             <tr>
-                <td colspan="3" style="border: 1px solid #444; padding: 4px 6px; text-align: center; vertical-align: middle; background-color: #DCE6F1; font-weight: bold;">Total</td>
-                <td style="border: 1px solid #444; padding: 4px 6px; text-align: right; vertical-align: middle; background-color: #DCE6F1; font-weight: bold;">{{ '%.3f'|format(formula_total_percent|float) }}</td>
+                <td colspan="3"
+                    style="border: 1px solid #444; padding: 4px 6px; text-align: center; vertical-align: middle; background-color: #DCE6F1; font-weight: bold;">
+                    Total</td>
+                <td
+                    style="border: 1px solid #444; padding: 4px 6px; text-align: right; vertical-align: middle; background-color: #DCE6F1; font-weight: bold;">
+                    {{ '%.3f'|format(formula_total_percent|float) }}</td>
             </tr>
         </tfoot>
     </table>
@@ -140,17 +245,22 @@
             <td style="border: none; width: 50%; text-align: right;">Diketahui Oleh :</td>
         </tr>
         <tr style="border: none; height: 26px;">
-            <td style="border: none;"></td><td style="border: none;"></td>
+            <td style="border: none;"></td>
+            <td style="border: none;"></td>
         </tr>
         <tr style="border: none;">
             <td style="border: none; text-align: left;">
                 <table align="left" style="width: 120px; border: none;">
-                    <tr><td style="border: none; border-bottom: 1px solid #444;">Registration</td></tr>
+                    <tr>
+                        <td style="border: none; border-bottom: 1px solid #444;">Registration</td>
+                    </tr>
                 </table>
             </td>
             <td style="border: none; text-align: right;">
                 <table align="right" style="width: 70px; border: none;">
-                    <tr><td style="border: none; border-bottom: 1px solid #444; text-align: right;">R&amp;D</td></tr>
+                    <tr>
+                        <td style="border: none; border-bottom: 1px solid #444; text-align: right;">R&amp;D</td>
+                    </tr>
                 </table>
             </td>
         </tr>
@@ -162,4 +272,5 @@
     {% endif %}
 
 </body>
+
 </html>
