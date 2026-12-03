@@ -28,6 +28,7 @@ from xhtml2pdf import pisa
 
 from app import bab2_pdf
 from app.journal_link import build_daftar_jurnal
+from app.pdf_assets import company_logo_image
 from app.safe_fetch import fetch_storage_bytes
 
 # Catatan: nama logger berubah dari "app.main" menjadi "app.dip_documents".
@@ -831,6 +832,7 @@ def register_dip_document_routes(
                     "product": product,
                     "spec": finished_spec,
                     "company": {**company, "logo_width": _logo_render_width(company.get("logo"))},
+                    "logo_image": company_logo_image(company),
                     "tanggal_disetujui_formatted": tanggal_disetujui_formatted,
                 }
                 spec_template = templates.env.get_template("finished_spec_pdf.html")

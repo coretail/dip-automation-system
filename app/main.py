@@ -117,7 +117,6 @@ import json
 import base64
 import sys
 import uuid
-import tempfile
 import httpx
 import unicodedata
 import logging
@@ -733,31 +732,16 @@ def _logo_render_width(uri: str, target_height_px: int = 60) -> int:
         return target_height_px
 
 def _pdf_link_callback(uri: str, rel: str) -> str:
-    """link_callback untuk pisa.CreatePDF: resolve path /static/... ke file lokal.
+    """link_callback untuk pisa.CreatePDF: resolve path /static/... ke path absolut di repo.
 
-    PNG transparan (RGBA/LA/P) di-flatten ke background putih dulu karena
-    xhtml2pdf sering merender PNG RGBA dengan background hitam.
+    xhtml2pdf 0.2.20 memblokir file di luar direktori kerja (resource policy)
+    dan merender PNG RGBA dengan SMask secara benar, sehingga flatten ke
+    %TEMP% tidak diperlukan dan justru menyebabkan gambar ditolak.
     """
     if not uri.startswith("/static/"):
         return uri
     local_path = os.path.join("app", uri.lstrip("/").replace("/", os.sep))
-    if not os.path.exists(local_path):
-        return local_path
-    try:
-        from PIL import Image
-        img = Image.open(local_path)
-        if img.mode in ("RGBA", "LA", "P"):
-            if img.mode != "RGBA":
-                img = img.convert("RGBA")
-            alpha = img.split()[-1]
-            canvas = Image.new("RGB", img.size, (255, 255, 255))
-            canvas.paste(img.convert("RGB"), mask=alpha)
-            tmp = tempfile.NamedTemporaryFile(suffix=".png", delete=False)
-            canvas.save(tmp.name, format="PNG")
-            return tmp.name
-    except Exception as e:
-        print(f"[PDF LINK CALLBACK] Gagal flatten logo {uri}: {e}")
-    return local_path
+    return os.path.abspath(local_path)
 
 templates.env.filters["clean_pct"] = clean_pct
 
