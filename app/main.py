@@ -591,6 +591,20 @@ async def rate_limit_handler(request: Request, exc: RateLimitExceeded):
         print("\n🚫 [RATE LIMIT] Terlalu banyak permintaan aktivasi pada /activate\n")
         from app.activate_routes import activate_rate_limit_response
         return activate_rate_limit_response(request)
+    if request.url.path == "/raw-materials/documents/download-zip":
+        print("\n🚫 [RATE LIMIT] Terlalu banyak permintaan download ZIP dokumen bahan baku\n")
+        accept = (request.headers.get("accept") or "").lower()
+        if "text/html" in accept:
+            return HTMLResponse(
+                status_code=429,
+                content="<!DOCTYPE html><html lang=\"id\"><head><meta charset=\"utf-8\"><title>Terlalu Banyak Permintaan</title></head><body><h1>Terlalu banyak permintaan download ZIP, coba lagi sebentar lagi.</h1></body></html>",
+                headers={"Retry-After": "60"},
+            )
+        return JSONResponse(
+            status_code=429,
+            content={"detail": "Terlalu banyak permintaan download folder dokumen, coba lagi sebentar lagi."},
+            headers={"Retry-After": "60"},
+        )
     # Redirect balik ke login dengan pesan, biar konsisten sama flow warning/error yang lain
     # (bukan JSON mentah), dan gak bocorin detail rate limit ke user.
     print(f"\n🚫 [RATE LIMIT] Terlalu banyak percobaan login dari IP: {_client_ip(request)}\n")
@@ -1846,6 +1860,7 @@ register_raw_materials_routes(
     _build_diff_changes,
     _parse_storage_url,
     _upload_msds_and_upsert_company_doc,
+    limiter=limiter,
 )
 
 from app.po_routes import register_po_routes

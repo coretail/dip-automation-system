@@ -43,7 +43,7 @@ Sistem otomasi berbasis web untuk menyusun, mengelola, dan menggenerasi **Dokume
 | **Varian Komposisi Bahan Baku** | Bahan baku tipe Komposit bisa punya beberapa varian komposisi dengan satu varian default. Baris formula menyimpan `variant_id`; varian yang sudah dipakai formula tidak bisa dihapus. | ✅ **Selesai** |
 | **Laporan INCI Breakdown** | `/products/{id}/inci-breakdown/report` — rekap INCI/CAS dari seluruh bahan baku dalam formula. | ✅ **Selesai** |
 | **Status Presence 3 Tingkat** | `/admin/users` punya status **Online** (heartbeat ≤ 90 dtk), **Idle** (tidak ada aktivitas ≤ 5 menit), dan **Offline**, lengkap dengan badge + filter dan counter. Ditambah konsep **akun terproteksi** (`profiles.is_protected`). | ✅ **Selesai** |
-| **Cek Kelengkapan Dokumen Bahan Baku** | Tab "Cek Kelengkapan Dokumen" di halaman Bahan Baku — matriks status dokumen per perusahaan (badge ✓/✗) dengan preview PDF inline. | ✅ **Selesai** |
+| **Cek Kelengkapan Dokumen Bahan Baku** | Tab "Cek Kelengkapan Dokumen" di halaman Bahan Baku — matriks status dokumen per perusahaan (badge ✓/✗), preview PDF inline, dan tombol **Download Folder PT Erfi / PT Heka** (`GET /raw-materials/documents/download-zip?perusahaan=...`) yang mengemas 5 dokumen bahan baku per subfolder (`{kode}_{nama}`, fallback manual PDF untuk Spek/CPBB, `PERHATIAN.txt` bila belum lengkap), dibatasi rate limit `3/minute` + lock konkurensi (`429`), dan mengembalikan `404` bila belum ada dokumen. | ✅ **Selesai** |
 | **Keamanan & User System** | Dual Auth (Username/Email), Admin Control Panel, Self-Register dimatikan, RBAC (`admin`/`staff`), HTTP-Only Cookies, Session Expire Warning, validasi keunikan username case-insensitive. | ✅ **Selesai** |
 | **Generator Bab I DIP** | Kelengkapan Administrasi — cover/checklist + merge lampiran jadi satu PDF. | ✅ **Selesai** |
 | **Generator Bab II DIP** | Data Mutu & Keamanan Bahan Kosmetika. **PDF gabungan** disusun berurutan: Checklist → SOP CPKB → **maksimal 1 halaman per bahan baku** (Spek PDF + Catatan Pemeriksaan dikomposisi dalam satu halaman) → **section seluruh COA** (setelah semua bahan baku) → 2 daftar dokumen yang belum terlampir. **PDF gabungan tidak menyertakan Halal & MSDS.** | ✅ **Selesai** |
@@ -289,7 +289,7 @@ dip-automation-system/
 │   ├── presence_routes.py      # Heartbeat presence + notifikasi ED
 │   ├── profile_routes.py       # Profil user (display_name, avatar)
 │   ├── profile_validation.py   # Validasi display_name
-│   ├── raw_materials_routes.py # CRUD bahan baku, batch, varian komposisi, usage badge
+│   ├── raw_materials_routes.py # CRUD bahan baku, batch, varian komposisi, usage badge, download folder ZIP dokumen
 │   ├── sample_routes.py        # FSP (Form Pengajuan Sample)
 │   ├── profile_routes.py       # Profil user (display_name, avatar)
 │   ├── security.py             # assert_same_tenant + helper tenant/role
@@ -299,6 +299,7 @@ dip-automation-system/
 │   ├── staging_guard.py        # Guard fail-closed isolasi staging (DIP_APP_ENV=staging)
 │   ├── staging_preflight.py    # Validasi env-efektif untuk mode staging
 │   ├── variant_components.py   # Komponen varian komposisi bahan baku
+│   ├── zip_utils.py            # Sanitasi nama file/folder arsip ZIP (anti zip-slip)
 │   ├── static/
 │   │   ├── common.js           # Helper bersama (escapeHtml dsb.)
 │   │   ├── theme.css           # Sistem token 4 tema (light / terra / rose / dark)

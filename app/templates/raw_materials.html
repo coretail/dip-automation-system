@@ -423,6 +423,30 @@
 
 <!-- ============ TAB 3: CEK KELENGKAPAN DOKUMEN ============ -->
 <div id="docs-tab" class="hidden">
+    <div class="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3 mb-4">
+        <div class="text-sm text-gray-600">
+            Unduh seluruh dokumen bahan baku (Spek, CPBB, CoA, Halal, MSDS) dalam format ZIP per perusahaan.
+        </div>
+        <div class="flex flex-wrap items-center gap-2">
+            <a id="btn-download-zip-erfi"
+               href="/raw-materials/documents/download-zip?perusahaan=PT%20Erfi"
+               data-company="PT Erfi"
+               onclick="return downloadRmFolderZip(this, event)"
+               class="rm-zip-download-btn inline-flex items-center px-3.5 py-2 rounded-md text-xs sm:text-sm font-semibold bg-sky-600 hover:bg-sky-700 text-white shadow-xs transition cursor-pointer">
+                <i class="fa-solid fa-file-zipper mr-2"></i>
+                <span class="rm-zip-btn-label">Download Folder PT Erfi</span>
+            </a>
+            <a id="btn-download-zip-heka"
+               href="/raw-materials/documents/download-zip?perusahaan=PT%20Heka"
+               data-company="PT Heka"
+               onclick="return downloadRmFolderZip(this, event)"
+               class="rm-zip-download-btn inline-flex items-center px-3.5 py-2 rounded-md text-xs sm:text-sm font-semibold bg-fuchsia-600 hover:bg-fuchsia-700 text-white shadow-xs transition cursor-pointer">
+                <i class="fa-solid fa-file-zipper mr-2"></i>
+                <span class="rm-zip-btn-label">Download Folder PT Heka</span>
+            </a>
+        </div>
+    </div>
+    <div id="rm-zip-feedback" class="hidden mb-4 rounded-md border px-4 py-3 text-sm" role="alert"></div>
     <div class="bg-white shadow rounded-lg overflow-hidden">
         <div class="overflow-x-auto">
             <table class="min-w-full divide-y divide-gray-200 text-sm">
@@ -2355,6 +2379,130 @@ function openUsedInProductsModal(rmId, rmName) {
 
 function closeUsedInProductsModal() {
     document.getElementById('usedInProductsModal').classList.add('hidden');
+}
+
+// ==================== DOWNLOAD FOLDER DOKUMEN BAHAN BAKU (ZIP) ====================
+let rmZipDownloadInFlight = false;
+let rmZipSafetyTimer = null;
+
+function setRmZipFeedback(message, isError) {
+    const box = document.getElementById('rm-zip-feedback');
+    if (!box) return;
+    if (!message) {
+        box.classList.add('hidden');
+        box.textContent = '';
+        return;
+    }
+    box.className = isError
+        ? 'mb-4 rounded-md border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-700'
+        : 'mb-4 rounded-md border border-sky-200 bg-sky-50 px-4 py-3 text-sm text-sky-700';
+    box.textContent = message;
+    box.classList.remove('hidden');
+}
+
+function setRmZipButtonsBusy(activeBtn, busy) {
+    const buttons = document.querySelectorAll('.rm-zip-download-btn');
+    buttons.forEach(btn => {
+        if (!btn.dataset.origHtml) {
+            btn.dataset.origHtml = btn.innerHTML;
+        }
+        if (busy) {
+            btn.setAttribute('aria-disabled', 'true');
+            btn.classList.add('opacity-60', 'pointer-events-none', 'cursor-not-allowed');
+            if (btn === activeBtn) {
+                btn.innerHTML = '<i class="fa-solid fa-spinner fa-spin mr-2"></i><span>Menyiapkan\u2026</span>';
+            }
+        } else {
+            btn.removeAttribute('aria-disabled');
+            btn.classList.remove('opacity-60', 'pointer-events-none', 'cursor-not-allowed');
+            if (btn.dataset.origHtml) {
+                btn.innerHTML = btn.dataset.origHtml;
+            }
+        }
+    });
+}
+
+function extractFilenameFromDisposition(headerValue, fallbackName) {
+    if (!headerValue) return fallbackName;
+    const utf8Match = headerValue.match(/filename\*=UTF-8''([^;]+)/i);
+    if (utf8Match && utf8Match[1]) {
+        try {
+            return decodeURIComponent(utf8Match[1]);
+        } catch (e) { /* abaikan */ }
+    }
+    const asciiMatch = headerValue.match(/filename="([^"]+)"/i);
+    if (asciiMatch && asciiMatch[1]) {
+        return asciiMatch[1];
+    }
+    return fallbackName;
+}
+
+function downloadRmFolderZip(anchor, event) {
+    if (event) event.preventDefault();
+    if (rmZipDownloadInFlight) return false;
+
+    const url = anchor.getAttribute('href');
+    const company = anchor.dataset.company || 'Perusahaan';
+    const fallbackName = 'Dokumen Bahan Baku - ' + company + '.zip';
+
+    rmZipDownloadInFlight = true;
+    setRmZipFeedback('', false);
+    setRmZipButtonsBusy(anchor, true);
+
+    if (rmZipSafetyTimer) {
+        clearTimeout(rmZipSafetyTimer);
+    }
+    rmZipSafetyTimer = setTimeout(() => {
+        rmZipDownloadInFlight = false;
+        setRmZipButtonsBusy(anchor, false);
+    }, 90000);
+
+    fetch(url, { credentials: 'same-origin' })
+        .then(async response => {
+            if (!response.ok) {
+                let msg = 'Gagal mengunduh folder dokumen (' + response.status + ').';
+                try {
+                    const data = await response.json();
+                    if (data && data.detail) msg = data.detail;
+                } catch (e) {
+                    if (response.status === 404) {
+                        msg = 'Belum ada dokumen bahan baku untuk ' + company + '.';
+                    } else if (response.status === 429) {
+                        msg = 'Download sedang diproses atau batas permintaan tercapai. Coba lagi sebentar.';
+                    } else if (response.status === 403) {
+                        msg = 'Akses ditolak untuk dokumen perusahaan ini.';
+                    }
+                }
+                throw new Error(msg);
+            }
+            const blob = await response.blob();
+            const filename = extractFilenameFromDisposition(
+                response.headers.get('content-disposition'),
+                fallbackName
+            );
+            const blobUrl = URL.createObjectURL(blob);
+            const link = document.createElement('a');
+            link.href = blobUrl;
+            link.download = filename;
+            link.classList.add('hidden');
+            document.body.appendChild(link);
+            link.click();
+            document.body.removeChild(link);
+            setTimeout(() => URL.revokeObjectURL(blobUrl), 10000);
+        })
+        .catch(err => {
+            setRmZipFeedback((err && err.message) ? err.message : 'Gagal mengunduh arsip ZIP.', true);
+        })
+        .finally(() => {
+            if (rmZipSafetyTimer) {
+                clearTimeout(rmZipSafetyTimer);
+                rmZipSafetyTimer = null;
+            }
+            rmZipDownloadInFlight = false;
+            setRmZipButtonsBusy(anchor, false);
+        });
+
+    return false;
 }
 
 // ED notifications are handled globally by base.html to avoid duplicate fetches.

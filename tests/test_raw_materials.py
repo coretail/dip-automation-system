@@ -20,10 +20,15 @@ import os
 import re
 import sys
 import uuid
+import zipfile
 from contextlib import contextmanager
 from decimal import Decimal
 from pathlib import Path
 from types import SimpleNamespace
+
+import httpx  # noqa: E402
+from slowapi import Limiter  # noqa: E402
+from slowapi.errors import RateLimitExceeded  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[1]
 TESTS_DIR = Path(__file__).resolve().parent
@@ -1094,6 +1099,351 @@ def test_collect_raw_material_doc_sources_and_page_consistency():
     print("[PASS] helper bersama: filter soft-delete, skip lab, dan konsisten dengan raw_materials_page")
 
 
+# =====================================================================
+# Bagian 6: Download Folder ZIP Dokumen Bahan Baku (Tahap 2-4)
+# =====================================================================
+
+@contextmanager
+def _zip_client(
+    tables,
+    *,
+    current_user=None,
+    transport=None,
+    limiter=None,
+    r2_public_bases_raw='{"raw-material-docs": "https://pub-test123.r2.dev"}',
+):
+    from fastapi.responses import JSONResponse
+    from app.config import settings
+
+    fake = _ManualFakeSupabase(tables)
+    tpl = _ManualFakeTemplates()
+    app = FastAPI()
+    logs = []
+    user_obj = current_user if current_user is not None else {"id": USER_ID, "role": "staff", "perusahaan": None}
+
+    async def get_current_user(request=None):
+        return user_obj
+
+    def log_activity(*args, **kwargs):
+        logs.append((args, kwargs))
+
+    if limiter is not None:
+        app.state.limiter = limiter
+
+        @app.exception_handler(RateLimitExceeded)
+        async def _rl_handler(request, exc):
+            return JSONResponse(status_code=429, content={"detail": "rate limit"})
+
+    orig_async_client = raw_materials_routes.httpx.AsyncClient
+    orig_r2_bases = getattr(settings, "r2_public_bases", "")
+
+    if transport is not None:
+        def _client_factory(*args, **kwargs):
+            kwargs["transport"] = transport
+            return orig_async_client(*args, **kwargs)
+        raw_materials_routes.httpx.AsyncClient = _client_factory
+    settings.r2_public_bases = r2_public_bases_raw
+
+    try:
+        with _patch_rmr_supabase(fake):
+            register_raw_materials_routes(
+                app,
+                get_current_user,
+                log_activity,
+                tpl,
+                None,
+                lambda rm, vid=None: (rm or {}).get("raw_material_components") or [],
+                None,
+                None,
+                None,
+                None,
+                None,
+                limiter=limiter,
+            )
+            yield TestClient(app, raise_server_exceptions=False), logs, tpl
+    finally:
+        raw_materials_routes.httpx.AsyncClient = orig_async_client
+        settings.r2_public_bases = orig_r2_bases
+
+
+def _zip_from_response(resp) -> zipfile.ZipFile:
+    import io
+    return zipfile.ZipFile(io.BytesIO(resp.content), "r")
+
+
+def test_zip_download_success_erfi_heka_r2_supabase_fallback_and_lab_skip():
+    def handler(request: httpx.Request) -> httpx.Response:
+        url = str(request.url)
+        if url.endswith("/fail_coa.pdf"):
+            return httpx.Response(500, content=b"error")
+        if url.endswith("/erfi_spec.pdf"):
+            return httpx.Response(200, content=b"%PDF-1.4 erfi-spec")
+        if url.endswith("/erfi_msds_r2.pdf"):
+            return httpx.Response(200, content=b"%PDF-1.4 erfi-msds-r2")
+        if url.endswith("/heka_halal_r2.pdf"):
+            return httpx.Response(200, content=b"%PDF-1.4 heka-halal-r2")
+        if url.endswith("/heka_coa.pdf"):
+            return httpx.Response(200, content=b"%PDF-1.4 heka-coa")
+        return httpx.Response(404, content=b"not found")
+
+    transport = httpx.MockTransport(handler)
+    tables = {
+        "raw_materials": [
+            {
+                "id": "rm-1",
+                "nama_dagang": "Niacinamide",
+                "kode_bahan_baku": "BB-01",
+                "raw_material_components": [{"inci_name": "Niacinamide"}],
+                "raw_material_composition_variants": [],
+                "raw_material_company_docs": [
+                    {
+                        "perusahaan": "PT Erfi",
+                        "spec_sheet_file_url": "https://ci.invalid.supabase.co/storage/v1/object/public/raw-material-docs/erfi_spec.pdf",
+                        "msds_file_url": "https://pub-test123.r2.dev/erfi_msds_r2.pdf",
+                        "spec_parameters": [],
+                    },
+                    {
+                        "perusahaan": "PT Heka",
+                        "spec_sheet_file_url": None,
+                        "msds_file_url": None,
+                        "spec_parameters": [{"key": "Pemerian", "value": "Serbuk putih"}],
+                    },
+                ],
+            },
+            {
+                "id": "rm-2",
+                "nama_dagang": "Bahan Manual Saja",
+                "kode_bahan_baku": "",
+                "raw_material_components": [],
+                "raw_material_composition_variants": [],
+                "raw_material_company_docs": [
+                    {
+                        "perusahaan": "PT Erfi",
+                        "spec_sheet_file_url": None,
+                        "msds_file_url": None,
+                        "spec_parameters": [{"key": "pH", "value": "5.5 - 6.5"}],
+                    },
+                ],
+            },
+            {
+                "id": "rm-empty",
+                "nama_dagang": "Tanpa Dokumen",
+                "kode_bahan_baku": "BB-99",
+                "raw_material_components": [],
+                "raw_material_composition_variants": [],
+                "raw_material_company_docs": [],
+            },
+            {
+                "id": "rm-del",
+                "nama_dagang": "Terhapus",
+                "kode_bahan_baku": "BB-DEL",
+                "deleted_at": "2026-12-01T00:00:00Z",
+                "raw_material_company_docs": [
+                    {
+                        "perusahaan": "PT Erfi",
+                        "msds_file_url": "https://pub-test123.r2.dev/erfi_msds_r2.pdf",
+                    }
+                ],
+            },
+        ],
+        "raw_material_batches": [
+            {
+                "id": "b-lab",
+                "raw_material_id": "rm-1",
+                "perusahaan": "PT Erfi",
+                "kesimpulan": "lab",
+                "created_at": "2026-12-03T12:00:00Z",
+                "coa_file_url": "https://ci.invalid.supabase.co/storage/v1/object/public/raw-material-docs/heka_coa.pdf",
+            },
+            {
+                "id": "b-erfi-fail",
+                "raw_material_id": "rm-1",
+                "perusahaan": "PT Erfi",
+                "kesimpulan": "ok",
+                "created_at": "2026-12-02T12:00:00Z",
+                "coa_file_url": "https://ci.invalid.supabase.co/storage/v1/object/public/raw-material-docs/fail_coa.pdf",
+                "qc_results": [{"parameter": "Warna", "value": "Sesuai"}],
+            },
+            {
+                "id": "b-heka",
+                "raw_material_id": "rm-1",
+                "perusahaan": "PT Heka",
+                "kesimpulan": "ok",
+                "created_at": "2026-12-02T12:00:00Z",
+                "coa_file_url": "https://ci.invalid.supabase.co/storage/v1/object/public/raw-material-docs/heka_coa.pdf",
+                "halal_batch_file_url": "https://pub-test123.r2.dev/heka_halal_r2.pdf",
+            },
+        ],
+    }
+
+    with _zip_client(tables, current_user={"id": USER_ID, "role": "staff", "perusahaan": None}, transport=transport) as (client, logs, _tpl):
+        resp_erfi = client.get("/raw-materials/documents/download-zip?perusahaan=PT%20Erfi")
+        assert resp_erfi.status_code == 200, f"Erfi harus 200 (user perusahaan=None lolos), dapat {resp_erfi.status_code} {resp_erfi.text}"
+        assert resp_erfi.headers.get("content-type") == "application/zip"
+        assert resp_erfi.headers.get("cache-control") == "no-store"
+        assert "Dokumen Bahan Baku - PT Erfi.zip" in (resp_erfi.headers.get("content-disposition") or "")
+        with _zip_from_response(resp_erfi) as zf:
+            names = set(zf.namelist())
+            assert not any("Tanpa Dokumen" in n for n in names), f"bahan tanpa dokumen tidak boleh masuk: {names}"
+            assert not any("Terhapus" in n or "BB-DEL" in n for n in names), f"soft-delete tidak boleh masuk: {names}"
+            assert "Dokumen Bahan Baku - PT Erfi/BB-01_Niacinamide/1_Spesifikasi_Bahan_Baku.pdf" in names
+            assert zf.read("Dokumen Bahan Baku - PT Erfi/BB-01_Niacinamide/1_Spesifikasi_Bahan_Baku.pdf") == b"%PDF-1.4 erfi-spec"
+            # CPBB fallback render manual dari qc_results
+            assert "Dokumen Bahan Baku - PT Erfi/BB-01_Niacinamide/2_Catatan_Pemeriksaan_Bahan_Baku.pdf" in names
+            assert zf.read("Dokumen Bahan Baku - PT Erfi/BB-01_Niacinamide/2_Catatan_Pemeriksaan_Bahan_Baku.pdf")[:4] == b"%PDF"
+            # R2 host lolos SSRF guard
+            assert "Dokumen Bahan Baku - PT Erfi/BB-01_Niacinamide/5_MSDS.pdf" in names
+            assert zf.read("Dokumen Bahan Baku - PT Erfi/BB-01_Niacinamide/5_MSDS.pdf") == b"%PDF-1.4 erfi-msds-r2"
+            # CoA gagal fetch (500) + batch lab dilewati -> tercatat di PERHATIAN.txt tanpa gagalkan ZIP
+            assert "Dokumen Bahan Baku - PT Erfi/BB-01_Niacinamide/3_CoA.pdf" not in names
+            perhatian = zf.read("Dokumen Bahan Baku - PT Erfi/BB-01_Niacinamide/PERHATIAN.txt").decode("utf-8")
+            assert "CoA" in perhatian and "Sertifikat Halal" in perhatian
+            # Bahan dengan kode kosong fallback ke {idx:02d} & spec manual PDF
+            assert "Dokumen Bahan Baku - PT Erfi/02_Bahan Manual Saja/1_Spesifikasi_Bahan_Baku.pdf" in names
+            assert zf.read("Dokumen Bahan Baku - PT Erfi/02_Bahan Manual Saja/1_Spesifikasi_Bahan_Baku.pdf")[:4] == b"%PDF"
+
+        resp_heka = client.get("/raw-materials/documents/download-zip?perusahaan=PT%20Heka")
+        assert resp_heka.status_code == 200
+        with _zip_from_response(resp_heka) as zf:
+            names = set(zf.namelist())
+            assert "Dokumen Bahan Baku - PT Heka/BB-01_Niacinamide/1_Spesifikasi_Bahan_Baku.pdf" in names
+            assert "Dokumen Bahan Baku - PT Heka/BB-01_Niacinamide/3_CoA.pdf" in names
+            assert "Dokumen Bahan Baku - PT Heka/BB-01_Niacinamide/4_Sertifikat_Halal.pdf" in names
+            assert zf.read("Dokumen Bahan Baku - PT Heka/BB-01_Niacinamide/4_Sertifikat_Halal.pdf") == b"%PDF-1.4 heka-halal-r2"
+            assert not any("Bahan Manual Saja" in n for n in names)
+
+        assert any(a[1] == "download_zip" and kw.get("outcome") == "success" for a, kw in logs)
+    print("[PASS] zip download: Erfi & Heka, R2 + Supabase guard, fallback manual PDF, skip lab & soft-delete, PERHATIAN.txt")
+
+
+def test_zip_duplicate_folder_names_and_zip_slip_safety():
+    transport = httpx.MockTransport(lambda req: httpx.Response(200, content=b"%PDF-1.4 ok"))
+    tables = {
+        "raw_materials": [
+            {
+                "id": "rm-a",
+                "nama_dagang": "../Aqua: *Test* " + ("X" * 80),
+                "kode_bahan_baku": "BB/01",
+                "raw_material_company_docs": [
+                    {"perusahaan": "PT Erfi", "msds_file_url": "https://ci.invalid.supabase.co/storage/v1/object/public/raw-material-docs/a.pdf"}
+                ],
+            },
+            {
+                "id": "rm-b",
+                "nama_dagang": "../Aqua: *Test* " + ("X" * 80),
+                "kode_bahan_baku": "BB/01",
+                "raw_material_company_docs": [
+                    {"perusahaan": "PT Erfi", "msds_file_url": "https://ci.invalid.supabase.co/storage/v1/object/public/raw-material-docs/b.pdf"}
+                ],
+            },
+            {
+                "id": "rm-c",
+                "nama_dagang": "..",
+                "kode_bahan_baku": "..",
+                "raw_material_company_docs": [
+                    {"perusahaan": "PT Erfi", "msds_file_url": "https://ci.invalid.supabase.co/storage/v1/object/public/raw-material-docs/c.pdf"}
+                ],
+            },
+        ],
+        "raw_material_batches": [],
+    }
+    with _zip_client(tables, transport=transport) as (client, _logs, _tpl):
+        resp = client.get("/raw-materials/documents/download-zip?perusahaan=PT%20Erfi")
+        assert resp.status_code == 200
+        with _zip_from_response(resp) as zf:
+            msds_paths = sorted(n for n in zf.namelist() if n.endswith("/5_MSDS.pdf"))
+            assert len(msds_paths) == 3, f"ketiga bahan harus punya subfolder unik, dapat {msds_paths}"
+            for p in msds_paths:
+                parts = p.split("/")
+                assert len(parts) == 3, f"kedalaman path harus 3 (root/subfolder/file): {p}"
+                assert ".." not in parts and "\\" not in p
+                assert len(parts[1]) <= 90, f"subfolder harus terpotong aman: {len(parts[1])}"
+            assert any("_2/" in p for p in msds_paths), f"subfolder kembar harus diberi sufiks _2: {msds_paths}"
+    print("[PASS] zip download: subfolder kembar (_2), panjang path aman, dan anti zip-slip")
+
+
+def test_zip_errors_400_403_404_429_and_lock():
+    tables_empty = {"raw_materials": [], "raw_material_batches": []}
+    with _zip_client(tables_empty) as (client, _logs, _tpl):
+        r_missing = client.get("/raw-materials/documents/download-zip")
+        assert r_missing.status_code == 400
+        r_bad = client.get("/raw-materials/documents/download-zip?perusahaan=PT%20Lain")
+        assert r_bad.status_code == 400
+        r_empty = client.get("/raw-materials/documents/download-zip?perusahaan=PT%20Erfi")
+        assert r_empty.status_code == 404
+
+    with _zip_client(
+        tables_empty,
+        current_user={"id": USER_ID, "role": "staff", "perusahaan": "PT Heka"},
+    ) as (client, logs, _tpl):
+        r_403 = client.get("/raw-materials/documents/download-zip?perusahaan=PT%20Erfi")
+        assert r_403.status_code == 403
+        assert any(a[1] == "download_zip" and kw.get("outcome") == "rejected" for a, kw in logs)
+
+    # Uji concurrency lock -> 429
+    with _zip_client(tables_empty) as (client, _logs, _tpl):
+        assert raw_materials_routes._RM_ZIP_BUILD_LOCK.acquire(blocking=False)
+        try:
+            r_locked = client.get("/raw-materials/documents/download-zip?perusahaan=PT%20Erfi")
+            assert r_locked.status_code == 429
+        finally:
+            raw_materials_routes._RM_ZIP_BUILD_LOCK.release()
+
+    # Uji rate limit 3/minute -> request ke-4 ditolak 429
+    limiter = Limiter(key_func=lambda req: "test-ip")
+    with _zip_client(tables_empty, limiter=limiter) as (client, _logs, _tpl):
+        for _ in range(3):
+            r = client.get("/raw-materials/documents/download-zip?perusahaan=PT%20Erfi")
+            assert r.status_code == 404
+        r_rl = client.get("/raw-materials/documents/download-zip?perusahaan=PT%20Erfi")
+        assert r_rl.status_code == 429, f"request ke-4 harus kena rate limit 429, dapat {r_rl.status_code}"
+
+    # Uji rate_limit_handler di app.main mengembalikan 429 (bukan redirect /login)
+    import app.main as main_mod
+    from slowapi.wrappers import Limit
+    dummy_limit = Limit(
+        limit="3 per 1 minute",
+        key_func=lambda r: "ip",
+        scope=None,
+        per_method=False,
+        methods=None,
+        error_message=None,
+        exempt_when=None,
+        cost=1,
+        override_defaults=False,
+    )
+    exc = RateLimitExceeded(dummy_limit)
+    req_json = SimpleNamespace(
+        url=SimpleNamespace(path="/raw-materials/documents/download-zip"),
+        headers={"accept": "application/json"},
+        client=SimpleNamespace(host="127.0.0.1"),
+    )
+    res_json = asyncio.run(main_mod.rate_limit_handler(req_json, exc))
+    assert res_json.status_code == 429
+    req_html = SimpleNamespace(
+        url=SimpleNamespace(path="/raw-materials/documents/download-zip"),
+        headers={"accept": "text/html"},
+        client=SimpleNamespace(host="127.0.0.1"),
+    )
+    res_html = asyncio.run(main_mod.rate_limit_handler(req_html, exc))
+    assert res_html.status_code == 429
+    print("[PASS] zip download: 400 invalid, 403 tenant guard, 404 kosong, 429 lock & rate limit")
+
+
+def test_raw_materials_template_has_download_buttons_in_docs_tab():
+    html = (ROOT / "app" / "templates" / "raw_materials.html").read_text(encoding="utf-8")
+    docs_start = html.index('<div id="docs-tab"')
+    docs_end = html.index('<div class="bg-white shadow rounded-lg overflow-hidden">', docs_start)
+    action_bar = html[docs_start:docs_end]
+    assert "/raw-materials/documents/download-zip?perusahaan=PT%20Erfi" in action_bar
+    assert "/raw-materials/documents/download-zip?perusahaan=PT%20Heka" in action_bar
+    assert "Download Folder PT Erfi" in action_bar
+    assert "Download Folder PT Heka" in action_bar
+    assert "downloadRmFolderZip" in html
+    assert "Menyiapkan" in html
+    print("[PASS] template raw_materials.html: tombol download ZIP hanya di #docs-tab + feedback loading")
+
+
 ALL_TESTS = [
     test_edit_single_satu_rpc,
     test_edit_komposit_satu_rpc,
@@ -1121,6 +1471,10 @@ ALL_TESTS = [
     test_qc_preview_200_pdf,
     test_safe_zip_name_sanitization,
     test_collect_raw_material_doc_sources_and_page_consistency,
+    test_zip_download_success_erfi_heka_r2_supabase_fallback_and_lab_skip,
+    test_zip_duplicate_folder_names_and_zip_slip_safety,
+    test_zip_errors_400_403_404_429_and_lock,
+    test_raw_materials_template_has_download_buttons_in_docs_tab,
 ]
 
 

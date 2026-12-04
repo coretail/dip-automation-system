@@ -183,7 +183,10 @@ Sebelum membuat formula produk, seluruh data bahan baku wajib terdaftar di dalam
    - Upload **MSDS** (PDF, maks 10 MB).
    - Upload **PDF Spesifikasi Asli dari Supplier** (opsional di sisi data, tapi **wajib ada** kalau ingin section Spek muncul di PDF gabungan Bab II — lihat §4.6).
    - Boleh diisi salah satu perusahaan dulu, tab satunya bisa disusulkan belakangan.
-6. **Cek Matriks Kelengkapan Dokumen** — gunakan tab **Cek Kelengkapan Dokumen** pada halaman Bahan Baku untuk melihat status per perusahaan (lengkap dengan PDF, terisi teks saja, atau belum ada), sekaligus preview PDF langsung tanpa pindah halaman.
+6. **Cek Matriks & Download Folder Kelengkapan Dokumen** — gunakan tab **Cek Kelengkapan Dokumen** pada halaman Bahan Baku untuk melihat status per perusahaan (lengkap dengan PDF, terisi teks saja, atau belum ada), preview PDF langsung tanpa pindah halaman, atau mengunduh seluruh dokumen bahan baku per perusahaan lewat tombol **Download Folder PT Erfi** / **Download Folder PT Heka** (`GET /raw-materials/documents/download-zip?perusahaan=...`):
+   - Setiap bahan baku yang memiliki minimal 1 dokumen/input manual untuk perusahaan target dimasukkan ke subfolder `{kode_bahan_baku}_{nama_dagang}` (fallback `{idx:02d}_{nama_dagang}` bila kode kosong) berisi 5 PDF (`1_Spesifikasi_Bahan_Baku.pdf`, `2_Catatan_Pemeriksaan_Bahan_Baku.pdf`, `3_CoA.pdf`, `4_Sertifikat_Halal.pdf`, `5_MSDS.pdf`).
+   - **Spek** dan **Catatan Pemeriksaan** memakai PDF upload lebih dulu dan fallback generate PDF dari input manual bila PDF tidak tersedia; dokumen yang belum tersedia/gagal diunduh dicatat di `PERHATIAN.txt` tanpa menggagalkan arsip ZIP.
+   - **Batas & perilaku khusus:** dibatasi rate limit `3/minute` per pengguna dan lock konkurensi (`429` bila sedang diproses atau batas tercapai); bila perusahaan target belum memiliki satu pun dokumen bahan baku, endpoint mengembalikan `404` (bukan ZIP kosong).
 
 
 - **Fitur Pelacakan Produk:** Penambahan pelacakan "Digunakan di Produk Mana" via Badge Counter / Modal Popup pada daftar Bahan Baku (`raw_materials.html`) untuk melihat daftar produk yang menggunakan bahan baku tersebut.
