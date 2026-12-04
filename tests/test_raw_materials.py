@@ -1018,6 +1018,11 @@ def test_collect_raw_material_doc_sources_and_page_consistency():
         "deleted_at": "2026-12-01T00:00:00Z",
         "raw_material_company_docs": [],
     }
+    rm_other = {
+        "id": "rm-2",
+        "nama_dagang": "Glycerin",
+        "raw_material_company_docs": [],
+    }
     batches = [
         {
             "id": "b-lab",
@@ -1055,19 +1060,26 @@ def test_collect_raw_material_doc_sources_and_page_consistency():
         },
     ]
     supa = _HelperPageSupaFake({
-        "raw_materials": [rm_active, rm_deleted],
+        "raw_materials": [rm_active, rm_other, rm_deleted],
         "raw_material_batches": batches,
         "product_formula_lines": [],
     })
 
     erfi_sources = collect_raw_material_doc_sources("PT Erfi", supabase_client=supa)
-    assert len(erfi_sources) == 1, f"soft-deleted rm harus dikecualikan, dapat {len(erfi_sources)}"
-    src = erfi_sources[0]
+    assert {item.material["id"] for item in erfi_sources} == {"rm-1", "rm-2"}, (
+        "soft-deleted rm harus dikecualikan dan bahan aktif tetap ada"
+    )
+    src = next(item for item in erfi_sources if item.material["id"] == "rm-1")
     assert src.batch["id"] == "b-new", f"harus ambil batch terbaru non-lab non-deleted, dapat {src.batch}"
     assert src.coa_url.endswith("/new_coa.pdf")
     assert src.spec_text_ok is True
     assert src.qc_text_ok is True
     assert src.has_any_source is True
+
+    filtered_sources = collect_raw_material_doc_sources(
+        "PT Erfi", raw_material_id="rm-1", supabase_client=supa
+    )
+    assert [item.material["id"] for item in filtered_sources] == ["rm-1"]
 
     captured_ctx = {}
 
@@ -1094,7 +1106,7 @@ def test_collect_raw_material_doc_sources_and_page_consistency():
         page_fn = app.routes[("GET", "/raw-materials")]
         asyncio.run(page_fn(FakeRequest(), current_user={"id": USER_ID, "role": "admin", "perusahaan": None}))
 
-    assert len(captured_ctx["raw_materials"]) == 1
+    assert len(captured_ctx["raw_materials"]) == 2
     assert captured_ctx["doc_status"]["rm-1"]["PT Erfi"] == src.to_status_dict()
     print("[PASS] helper bersama: filter soft-delete, skip lab, dan konsisten dengan raw_materials_page")
 
