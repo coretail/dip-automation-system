@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+from dataclasses import dataclass
 from datetime import timedelta
 from decimal import Decimal, InvalidOperation
 from typing import List
@@ -20,6 +21,7 @@ from app.pagination import paginate_all, usage_counts
 from app.security import assert_same_tenant
 from app import object_store
 from app.variant_components import normalize_components, normalize_variants
+from app.zip_utils import safe_zip_name
 
 
 def _is_deleted_product(embedded):
@@ -435,6 +437,183 @@ def _kc_results_from_batch(batch) -> list:
     return _NormalizeSpecs.normalize((batch or {}).get("qc_results"))
 
 
+def _safe_zip_name(name: str, max_len: int | None = None) -> str:
+    """Sanitasi nama file/folder ZIP tanpa circular import dengan dip_documents."""
+    return safe_zip_name(name, max_len=max_len)
+
+
+def _is_soft_deleted_row(row: dict | None) -> bool:
+    """Cek defensif apakah baris ditandai soft-delete (deleted_at / is_deleted)."""
+    if not isinstance(row, dict):
+        return False
+    return row.get("deleted_at") is not None or bool(row.get("is_deleted"))
+
+
+@dataclass
+class RawMaterialDocSources:
+    """Sumber dokumen dan fallback manual satu bahan baku untuk satu perusahaan."""
+
+    material: dict
+    perusahaan: str
+    spec_sheet_url: str | None
+    spec_params: list
+    spec_text_ok: bool
+    msds_url: str | None
+    batch: dict | None
+    qc_report_url: str | None
+    qc_results: list
+    qc_text_ok: bool
+    coa_url: str | None
+    halal_url: str | None
+
+    @property
+    def has_any_source(self) -> bool:
+        return bool(
+            self.spec_sheet_url
+            or self.spec_text_ok
+            or self.qc_report_url
+            or self.qc_text_ok
+            or self.coa_url
+            or self.halal_url
+            or self.msds_url
+        )
+
+    def to_status_dict(self) -> dict:
+        return {
+            "spec_ok": bool(self.spec_text_ok or self.spec_sheet_url),
+            "spec_text_ok": self.spec_text_ok,
+            "spec_sheet_url": self.spec_sheet_url,
+            "msds_url": self.msds_url,
+            "coa_url": self.coa_url,
+            "halal_url": self.halal_url,
+            "qc_report_url": self.qc_report_url,
+            "qc_ok": bool(self.qc_text_ok or self.qc_report_url),
+            "qc_text_ok": self.qc_text_ok,
+            "has_batch": self.batch is not None,
+            "batch_id": self.batch.get("id") if self.batch else None,
+        }
+
+
+def _build_latest_batch_map(batches_data: list[dict]) -> dict[tuple, dict]:
+    """Bangun peta batch terbaru per (raw_material_id, perusahaan), lewati batch lab & soft-delete."""
+    active_batches = [b for b in (batches_data or []) if not _is_soft_deleted_row(b)]
+    sorted_batches = sorted(active_batches, key=lambda b: b.get("created_at") or "", reverse=True)
+    latest_batch_map: dict[tuple, dict] = {}
+    for batch in sorted_batches:
+        if batch.get("kesimpulan") == "lab":
+            continue
+        key = (batch.get("raw_material_id"), batch.get("perusahaan"))
+        if key not in latest_batch_map:
+            latest_batch_map[key] = batch
+    return latest_batch_map
+
+
+def _build_doc_sources_for_company(
+    rm: dict,
+    company: str,
+    latest_batch_map: dict[tuple, dict],
+    company_docs: dict[str, dict] | None = None,
+) -> RawMaterialDocSources:
+    """Bangun struktur sumber dokumen 5 kolom untuk satu bahan baku dan satu perusahaan."""
+    if company_docs is None:
+        company_docs = {
+            d["perusahaan"]: d
+            for d in (rm.get("raw_material_company_docs") or [])
+            if isinstance(d, dict) and d.get("perusahaan")
+        }
+    doc = company_docs.get(company, {})
+    spec_params = _NormalizeSpecs.normalize(doc.get("spec_parameters"))
+    spec_text_filled = any(_NormalizeSpecs.has_value(item) for item in spec_params)
+    spec_sheet_url = doc.get("spec_sheet_file_url")
+    msds_url = doc.get("msds_file_url")
+
+    batch = latest_batch_map.get((rm.get("id"), company))
+    qc_results = _kc_results_from_batch(batch)
+    qc_text_filled = any(_NormalizeSpecs.has_value(item) for item in qc_results)
+    qc_report_url = batch.get("qc_report_file_url") if batch else None
+    coa_url = batch.get("coa_file_url") if batch else None
+    halal_url = batch.get("halal_batch_file_url") if batch else None
+
+    return RawMaterialDocSources(
+        material=rm,
+        perusahaan=company,
+        spec_sheet_url=spec_sheet_url,
+        spec_params=spec_params,
+        spec_text_ok=bool(spec_text_filled),
+        msds_url=msds_url,
+        batch=batch,
+        qc_report_url=qc_report_url,
+        qc_results=qc_results,
+        qc_text_ok=bool(qc_text_filled),
+        coa_url=coa_url,
+        halal_url=halal_url,
+    )
+
+
+def _fetch_raw_materials_with_batches(
+    supabase_client,
+    *,
+    batch_fallback_empty: bool = False,
+) -> tuple[list[dict], list[dict]]:
+    """Ambil raw_materials + relasi dan raw_material_batches aktif dari DB."""
+    rm_resp = (
+        supabase_client.table("raw_materials")
+        .select(
+            "*, raw_material_components(*), "
+            "raw_material_composition_variants(*, raw_material_components(*)), "
+            "raw_material_company_docs(*)"
+        )
+        .order("nama_dagang")
+        .execute()
+    )
+    materials = [rm for rm in (rm_resp.data or []) if not _is_soft_deleted_row(rm)]
+
+    try:
+        query_batches = (
+            supabase_client.table("raw_material_batches")
+            .select("""
+                *,
+                raw_materials (
+                    nama_dagang,
+                    produsen,
+                    raw_material_composition_variants (
+                        is_default,
+                        raw_material_components (
+                            inci_name,
+                            cas_number
+                        )
+                    ),
+                    raw_material_company_docs (
+                        perusahaan,
+                        msds_file_url
+                    )
+                )
+            """)
+            .order("created_at", desc=True)
+            .execute()
+        )
+        batches_data = [b for b in (query_batches.data or []) if not _is_soft_deleted_row(b)]
+    except Exception as exc:
+        if not batch_fallback_empty:
+            raise
+        print(f"Gagal ambil data batches: {exc}")
+        batches_data = []
+
+    return materials, batches_data
+
+
+def collect_raw_material_doc_sources(
+    perusahaan: str,
+    *,
+    supabase_client=None,
+) -> list[RawMaterialDocSources]:
+    """Kumpulkan sumber 5 dokumen bahan baku untuk satu perusahaan tanpa I/O jaringan."""
+    client = supabase_client or supabase
+    materials, batches_data = _fetch_raw_materials_with_batches(client, batch_fallback_empty=False)
+    latest_batch_map = _build_latest_batch_map(batches_data)
+    return [_build_doc_sources_for_company(rm, perusahaan, latest_batch_map) for rm in materials]
+
+
 def _apply_company_doc_specs(rm: dict) -> dict:
     """Salin spec_parameters dari raw_material_company_docs ke rm.
 
@@ -477,15 +656,13 @@ def register_raw_materials_routes(
 
     @app.get("/raw-materials", response_class=HTMLResponse)
     async def raw_materials_page(request: Request, current_user: dict = Depends(get_current_user)):
-        rm_resp = supabase.table("raw_materials").select(
-            "*, raw_material_components(*), "
-            "raw_material_composition_variants(*, raw_material_components(*)), "
-            "raw_material_company_docs(*)"
-        ).order("nama_dagang").execute()
+        materials_data, batches_data = _fetch_raw_materials_with_batches(
+            supabase, batch_fallback_empty=True
+        )
 
         # Tampilan ringkas pakai komponen varian default; struktur variants penuh
         # tetap dibawa buat modal edit (masterRawMaterials di raw_materials.html).
-        for rm in (rm_resp.data or []):
+        for rm in materials_data:
             rm["raw_material_components"] = _resolve_variant_components(rm, None)
             _apply_company_doc_specs(rm)
             # Href jurnal untuk badge "Jurnal" di tabel: nilai tidak valid -> None
@@ -496,43 +673,15 @@ def register_raw_materials_routes(
         success_msg = get_flash_cookie(request, "success_msg") or request.query_params.get("success")
         error_msg = get_flash_cookie(request, "error_msg") or request.query_params.get("error")
 
-        try:
-            query_batches = (
-                supabase.table("raw_material_batches")
-                .select("""
-                    *,
-                    raw_materials (
-                        nama_dagang,
-                        produsen,
-                        raw_material_composition_variants (
-                            is_default,
-                            raw_material_components (
-                                inci_name,
-                                cas_number
-                            )
-                        ),
-                        raw_material_company_docs (
-                            perusahaan,
-                            msds_file_url
-                        )
-                    )
-                """)
-                .order("created_at", desc=True)
-                .execute()
-            )
-            batches_data = query_batches.data
-            # CAS di kartu batch cukup dari varian default (tampilan ringkas,
-            # bukan per-produk-spesifik di context ini). Flatten biar kontrak
-            # data b.raw_materials.raw_material_components tetap sama.
-            for b in batches_data:
-                rm_nested = b.get("raw_materials")
-                if isinstance(rm_nested, list) and rm_nested:
-                    rm_nested = rm_nested[0]
-                if isinstance(rm_nested, dict):
-                    rm_nested["raw_material_components"] = _resolve_variant_components(rm_nested, None)
-        except Exception as e:
-            print(f"Gagal ambil data batches: {e}")
-            batches_data = []
+        # CAS di kartu batch cukup dari varian default (tampilan ringkas,
+        # bukan per-produk-spesifik di context ini). Flatten biar kontrak
+        # data b.raw_materials.raw_material_components tetap sama.
+        for b in batches_data:
+            rm_nested = b.get("raw_materials")
+            if isinstance(rm_nested, list) and rm_nested:
+                rm_nested = rm_nested[0]
+            if isinstance(rm_nested, dict):
+                rm_nested["raw_material_components"] = _resolve_variant_components(rm_nested, None)
 
         # ===== PRE-COMPUTE ED CRITICAL BATCHES FOR NOTIFICATION BADGE =====
         from datetime import datetime
@@ -582,14 +731,7 @@ def register_raw_materials_routes(
         # Sort ED tab batches by days_remaining (expired first, then closest to expiry)
         ed_critical_batches_for_tab.sort(key=lambda x: x["computed_days_remaining"])
 
-        sorted_batches = sorted(batches_data, key=lambda b: b.get("created_at") or "", reverse=True)
-        latest_batch_map = {}
-        for b in sorted_batches:
-            if b.get("kesimpulan") == "lab":
-                continue
-            key = (b.get("raw_material_id"), b.get("perusahaan"))
-            if key not in latest_batch_map:
-                latest_batch_map[key] = b
+        latest_batch_map = _build_latest_batch_map(batches_data)
 
         # Pre-map all batch numbers to raw_material_id for searching in frontend Master Tab
         rm_batch_nums = {}
@@ -605,41 +747,22 @@ def register_raw_materials_routes(
         lab_material_ids = {b.get("raw_material_id") for b in batches_data if b.get("kesimpulan") == "lab"}
 
         doc_status = {}
-        for rm in rm_resp.data:
+        for rm in materials_data:
             rm_id = rm["id"]
             # Add all batch numbers as a space-separated string for frontend search
             rm["all_batch_numbers"] = " ".join(rm_batch_nums.get(rm_id, []))
             rm["has_lab_batch"] = rm_id in lab_material_ids
 
-            company_docs = {d["perusahaan"]: d for d in (rm.get("raw_material_company_docs") or [])}
+            company_docs = {
+                d["perusahaan"]: d
+                for d in (rm.get("raw_material_company_docs") or [])
+                if isinstance(d, dict) and d.get("perusahaan")
+            }
             status_per_company = {}
             for company in ["PT Erfi", "PT Heka"]:
-                doc = company_docs.get(company, {})
-                spec_params = _NormalizeSpecs.normalize(doc.get("spec_parameters"))
-                spec_text_filled = any(_NormalizeSpecs.has_value(item) for item in spec_params)
-                spec_sheet_url = doc.get("spec_sheet_file_url")
-                msds_url = doc.get("msds_file_url")
-
-                batch = latest_batch_map.get((rm["id"], company))
-                qc_results = _kc_results_from_batch(batch)
-                qc_text_filled = any(_NormalizeSpecs.has_value(item) for item in qc_results)
-                qc_report_url = batch.get("qc_report_file_url") if batch else None
-                coa_url = batch.get("coa_file_url") if batch else None
-                halal_url = batch.get("halal_batch_file_url") if batch else None
-
-                status_per_company[company] = {
-                    "spec_ok": bool(spec_text_filled or spec_sheet_url),
-                    "spec_text_ok": bool(spec_text_filled),
-                    "spec_sheet_url": spec_sheet_url,
-                    "msds_url": msds_url,
-                    "coa_url": coa_url,
-                    "halal_url": halal_url,
-                    "qc_report_url": qc_report_url,
-                    "qc_ok": bool(qc_text_filled or qc_report_url),
-                    "qc_text_ok": bool(qc_text_filled),
-                    "has_batch": batch is not None,
-                    "batch_id": batch.get("id") if batch else None,
-                }
+                status_per_company[company] = _build_doc_sources_for_company(
+                    rm, company, latest_batch_map, company_docs=company_docs
+                ).to_status_dict()
             doc_status[rm["id"]] = status_per_company
 
         # ===== HITUNG JUMLAH PRODUK PEMAKAI TIAP BAHAN BAKU (Badge Counter) =====
@@ -659,20 +782,20 @@ def register_raw_materials_routes(
                 return page.data or []
 
             usage_counts_map = usage_counts(paginate_all(_fetch_usage_page, usage_page_size))
-            for rm in rm_resp.data:
+            for rm in materials_data:
                 rm["usage_count"] = usage_counts_map.get(rm["id"], 0)
         except Exception as e:
             # Fallback lama tetap: query gagal -> badge 0, error dicetak (jangan
             # disembunyikan diam-diam).
             print(f"Gagal hitung pemakaian bahan baku: {e}")
-            for rm in rm_resp.data:
+            for rm in materials_data:
                 rm.setdefault("usage_count", 0)
 
         response = templates.TemplateResponse(
             request=request,
             name="raw_materials.html",
             context={
-                "raw_materials": rm_resp.data,
+                "raw_materials": materials_data,
                 "batches": batches_data,
                 "ed_critical_batches": ed_critical_batches_for_tab,  # Filtered for ED tab
                 "ed_notification_count": ed_critical_count,  # For immediate badge rendering

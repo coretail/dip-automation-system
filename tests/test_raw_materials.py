@@ -48,8 +48,11 @@ import app.raw_materials_routes as raw_materials_routes  # noqa: E402
 from app.raw_materials_routes import (  # noqa: E402
     _NormalizeSpecs,
     _apply_company_doc_specs,
+    _safe_zip_name,
+    collect_raw_material_doc_sources,
     register_raw_materials_routes,
 )
+from app.zip_utils import safe_zip_name  # noqa: E402
 from app.variant_components import (  # noqa: E402
     build_preview,
     normalize_components,
@@ -921,6 +924,176 @@ def test_qc_preview_200_pdf():
         print("[PASS] qc manual preview: data terisi -> 200 application/pdf")
 
 
+# =====================================================================
+# Bagian 5: Helper bersama dokumen bahan baku & sanitasi ZIP (Tahap 1)
+# =====================================================================
+
+def test_safe_zip_name_sanitization():
+    assert safe_zip_name("PT Erfi") == "PT Erfi"
+    assert _safe_zip_name("Aqua\u2060 / Destilata: *1.5%?") == "Aqua Destilata 1.5%"
+    assert safe_zip_name("..") == "Tanpa_Nama"
+    assert safe_zip_name(".") == "Tanpa_Nama"
+    assert safe_zip_name("../etc/passwd") == "etcpasswd"
+    assert safe_zip_name("Bahan..Uji..") == "BahanUji"
+    assert len(safe_zip_name("A" * 100, max_len=60)) == 60
+    print("[PASS] safe_zip_name: sanitasi karakter, zip-slip, dan panjang nama")
+
+
+class _HelperPageTableFake:
+    def __init__(self, tables):
+        self.tables = tables
+        self.name = None
+        self._order_col = None
+        self._order_desc = False
+        self._limit = None
+
+    def select(self, *a, **k):
+        return self
+
+    def order(self, col, desc=False):
+        self._order_col = col
+        self._order_desc = desc
+        return self
+
+    def range(self, start, end):
+        self._range = (start, end)
+        return self
+
+    def limit(self, n):
+        self._limit = n
+        return self
+
+    def execute(self):
+        rows = list(self.tables.get(self.name, []))
+        if self._order_col:
+            rows.sort(key=lambda r: r.get(self._order_col) or "", reverse=self._order_desc)
+        if hasattr(self, "_range"):
+            start, end = self._range
+            rows = rows[start : end + 1]
+        if self._limit is not None:
+            rows = rows[: self._limit]
+        return SimpleNamespace(data=rows)
+
+
+class _HelperPageSupaFake:
+    def __init__(self, tables):
+        self.tables = tables
+
+    def table(self, name):
+        t = _HelperPageTableFake(self.tables)
+        t.name = name
+        return t
+
+
+def test_collect_raw_material_doc_sources_and_page_consistency():
+    rm_active = {
+        "id": "rm-1",
+        "nama_dagang": "Niacinamide",
+        "kode_bahan_baku": "BB-01",
+        "raw_material_components": [],
+        "raw_material_composition_variants": [],
+        "raw_material_company_docs": [
+            {
+                "perusahaan": "PT Erfi",
+                "spec_parameters": json.dumps([{"parameter": "pH", "value": "6.0"}]),
+                "spec_sheet_file_url": "https://ci.invalid.supabase.co/storage/v1/object/public/raw-material-docs/spec.pdf",
+                "msds_file_url": None,
+            },
+            {
+                "perusahaan": "PT Heka",
+                "spec_parameters": [],
+                "spec_sheet_file_url": None,
+                "msds_file_url": "https://ci.invalid.supabase.co/storage/v1/object/public/raw-material-docs/msds_heka.pdf",
+            },
+        ],
+    }
+    rm_deleted = {
+        "id": "rm-del",
+        "nama_dagang": "Terhapus",
+        "deleted_at": "2026-12-01T00:00:00Z",
+        "raw_material_company_docs": [],
+    }
+    batches = [
+        {
+            "id": "b-lab",
+            "raw_material_id": "rm-1",
+            "perusahaan": "PT Erfi",
+            "kesimpulan": "lab",
+            "created_at": "2026-12-03T10:00:00Z",
+            "coa_file_url": "https://ci.invalid.supabase.co/storage/v1/object/public/raw-material-docs/lab_coa.pdf",
+        },
+        {
+            "id": "b-del",
+            "raw_material_id": "rm-1",
+            "perusahaan": "PT Erfi",
+            "kesimpulan": "ok",
+            "deleted_at": "2026-12-03T09:00:00Z",
+            "created_at": "2026-12-03T09:00:00Z",
+            "coa_file_url": "https://ci.invalid.supabase.co/storage/v1/object/public/raw-material-docs/del_coa.pdf",
+        },
+        {
+            "id": "b-old",
+            "raw_material_id": "rm-1",
+            "perusahaan": "PT Erfi",
+            "kesimpulan": "ok",
+            "created_at": "2026-12-01T10:00:00Z",
+            "coa_file_url": "https://ci.invalid.supabase.co/storage/v1/object/public/raw-material-docs/old_coa.pdf",
+        },
+        {
+            "id": "b-new",
+            "raw_material_id": "rm-1",
+            "perusahaan": "PT Erfi",
+            "kesimpulan": "ok",
+            "created_at": "2026-12-02T10:00:00Z",
+            "coa_file_url": "https://ci.invalid.supabase.co/storage/v1/object/public/raw-material-docs/new_coa.pdf",
+            "qc_results": json.dumps([{"parameter": "Warna", "value": "Putih"}]),
+        },
+    ]
+    supa = _HelperPageSupaFake({
+        "raw_materials": [rm_active, rm_deleted],
+        "raw_material_batches": batches,
+        "product_formula_lines": [],
+    })
+
+    erfi_sources = collect_raw_material_doc_sources("PT Erfi", supabase_client=supa)
+    assert len(erfi_sources) == 1, f"soft-deleted rm harus dikecualikan, dapat {len(erfi_sources)}"
+    src = erfi_sources[0]
+    assert src.batch["id"] == "b-new", f"harus ambil batch terbaru non-lab non-deleted, dapat {src.batch}"
+    assert src.coa_url.endswith("/new_coa.pdf")
+    assert src.spec_text_ok is True
+    assert src.qc_text_ok is True
+    assert src.has_any_source is True
+
+    captured_ctx = {}
+
+    class _CapTpl:
+        def TemplateResponse(self, **kwargs):
+            captured_ctx.update(kwargs["context"])
+            return SimpleNamespace(status_code=200)
+
+    app = FakeApp()
+    with _patch_rmr_supabase(supa):
+        register_raw_materials_routes(
+            app,
+            get_current_user=lambda: {"id": USER_ID, "role": "admin", "perusahaan": None},
+            log_activity=lambda *a, **k: None,
+            templates=_CapTpl(),
+            compute_status_na=lambda *a, **k: ("Belum", 0),
+            _resolve_variant_components=lambda *a, **k: [],
+            _ensure_default_variant=lambda rm_id, produsen: VAR_ID,
+            _flag_bahan_aktif=lambda flags, i: False,
+            _build_diff_changes=lambda *a, **k: [],
+            _parse_storage_url=lambda url: (None, None),
+            _upload_msds_and_upsert_company_doc=lambda *a, **k: _noop_coro(),
+        )
+        page_fn = app.routes[("GET", "/raw-materials")]
+        asyncio.run(page_fn(FakeRequest(), current_user={"id": USER_ID, "role": "admin", "perusahaan": None}))
+
+    assert len(captured_ctx["raw_materials"]) == 1
+    assert captured_ctx["doc_status"]["rm-1"]["PT Erfi"] == src.to_status_dict()
+    print("[PASS] helper bersama: filter soft-delete, skip lab, dan konsisten dengan raw_materials_page")
+
+
 ALL_TESTS = [
     test_edit_single_satu_rpc,
     test_edit_komposit_satu_rpc,
@@ -946,6 +1119,8 @@ ALL_TESTS = [
     test_qc_preview_404_when_empty,
     test_qc_preview_403_other_tenant,
     test_qc_preview_200_pdf,
+    test_safe_zip_name_sanitization,
+    test_collect_raw_material_doc_sources_and_page_consistency,
 ]
 
 
