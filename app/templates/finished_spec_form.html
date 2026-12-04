@@ -53,10 +53,12 @@
         <input type="hidden" name="sections_json" id="sections_json">
 
         <div class="pt-6 border-t border-gray-100 flex justify-center gap-3">
-            <a href="/products/{{ product.id }}/edit?tab=bab3" class="px-6 py-2 text-sm font-semibold text-gray-700 bg-white border border-gray-300 rounded-md hover:bg-gray-50 transition-all">
+            <a href="/products/{{ product.id }}/edit?tab=bab3"
+                class="px-6 py-2 text-sm font-semibold text-gray-700 bg-white border border-gray-300 rounded-md hover:bg-gray-50 transition-all">
                 <i class="fa-solid fa-arrow-left mr-1.5"></i> Edit Produk
             </a>
-            <a href="/products/{{ product.id }}/edit?tab=bab3" class="px-6 py-2 text-sm font-semibold text-gray-400 bg-white border border-gray-200 rounded-md hover:bg-gray-50 transition-all">
+            <a href="/products/{{ product.id }}/edit?tab=bab3"
+                class="px-6 py-2 text-sm font-semibold text-gray-400 bg-white border border-gray-200 rounded-md hover:bg-gray-50 transition-all">
                 Batal
             </a>
             <button type="submit"
@@ -106,7 +108,7 @@
                 { parameter: "No NA", spesifikasi: {{ (product.no_na_produk or '') | tojson }}, metode: "Visual" },
     { parameter: "Masa Kadaluarsa", spesifikasi: "2 tahun", metode: "Visual" },
     { parameter: "Kesesuaian Jenis Kemasan: Innerbox, Stiker, Kemasan", spesifikasi: "", metode: "Visual" },
-    { parameter: "Penandaan pada Kemasan: Innerbox, Stiker", spesifikasi: "Sesuai dengan DIP berdasarkan Peraturan BPOM No. 18 tahun 2024", metode: "Visual" }
+    { parameter: "Penandaan pada Kemasan: Innerbox, Stiker", spesifikasi: "", metode: "Visual" }
             ]
         },
     {

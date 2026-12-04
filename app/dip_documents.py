@@ -14,8 +14,6 @@ app/dip_public.py. Route finished-spec juga tetap di main.py.
 import io
 import logging
 import os
-import re
-import unicodedata
 import zipfile
 from decimal import Decimal
 from urllib.parse import quote
@@ -30,6 +28,7 @@ from app import bab2_pdf
 from app.journal_link import build_daftar_jurnal
 from app.pdf_assets import company_logo_image
 from app.safe_fetch import fetch_storage_bytes
+from app.zip_utils import safe_zip_name
 
 # Catatan: nama logger berubah dari "app.main" menjadi "app.dip_documents".
 logger = logging.getLogger(__name__)
@@ -86,14 +85,8 @@ def _kop_image(company: dict, max_width_pt: float = BAB3_CONTENT_WIDTH_PT,
 
 
 def _safe_zip_name(name: str) -> str:
-    """Bersihin nama biar aman dipakai sebagai nama file/folder di dalam ZIP
-    (buang karakter yang gak diizinkan di Windows/macOS: < > : " / \\ | ? *,
-    serta karakter kontrol/format tak terlihat seperti U+2060 Word Joiner)."""
-    name = unicodedata.normalize("NFKC", name or "")
-    name = "".join(ch for ch in name if unicodedata.category(ch) not in ("Cc", "Cf", "Cs"))
-    name = re.sub(r'[<>:"/\\|?*]', "", name)
-    name = re.sub(r"\s+", " ", name).strip()
-    return name or "Tanpa_Nama"
+    """Bersihin nama biar aman dipakai sebagai nama file/folder di dalam ZIP."""
+    return safe_zip_name(name)
 
 
 def _bab3_attachment_sources(perusahaan, product, company_sop, finished_spec_pdf_bytes=None):
