@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import asyncio
 import hashlib
+import io
 import json
 import os
 import tempfile
@@ -660,6 +661,7 @@ def _apply_company_doc_specs(rm: dict) -> dict:
 
 VALID_RM_ZIP_COMPANIES = ("PT Erfi", "PT Heka")
 RM_DOCS_ZIP_LIMIT = "3/minute"
+RM_SINGLE_DOC_ZIP_LIMIT = "10/minute"
 _ZIP_FETCH_CONCURRENCY = 6
 _ZIP_CHUNK_SIZE = 4
 _RM_ZIP_BUILD_LOCK = threading.Lock()
@@ -840,6 +842,98 @@ async def _build_raw_material_docs_zip_file(
         raise
 
 
+async def _build_single_raw_material_doc_zip(
+    source: RawMaterialDocSources,
+    templates,
+    resolve_variant_components,
+) -> bytes:
+    """Bangun ZIP datar berisi maksimal lima PDF untuk satu bahan baku."""
+    from app.bab2_pdf import inci_text, render_manual_qc_pdf, render_manual_spec_pdf
+
+    semaphore = asyncio.Semaphore(5)
+
+    async def _fetch(client: httpx.AsyncClient, url: str | None, label: str) -> bytes | None:
+        if not url:
+            return None
+        async with semaphore:
+            try:
+                return await fetch_storage_bytes(client, url, label=label, timeout=30)
+            except Exception as exc:
+                print(f"[RM ZIP] Gagal unduh {label}: {type(exc).__name__}")
+                return None
+
+    material_name = source.material.get("nama_dagang") or "bahan baku"
+    labels = ("Spesifikasi", "Catatan Pemeriksaan", "CoA", "Sertifikat Halal", "MSDS")
+    urls = (
+        source.spec_sheet_url,
+        source.qc_report_url,
+        source.coa_url,
+        source.halal_url,
+        source.msds_url,
+    )
+
+    async with httpx.AsyncClient() as client:
+        fetched = await asyncio.gather(*(
+            _fetch(client, url, f"{label} {material_name} ({source.perusahaan})")
+            for label, url in zip(labels, urls)
+        ))
+
+    spec_bytes, qc_bytes, coa_bytes, halal_bytes, msds_bytes = fetched
+    if not spec_bytes and source.spec_text_ok:
+        filled_specs = [item for item in source.spec_params if _NormalizeSpecs.has_value(item)]
+        if filled_specs:
+            try:
+                material = {
+                    **source.material,
+                    "inci_text": inci_text(resolve_variant_components, source.material, None),
+                }
+                spec_bytes = await run_in_threadpool(
+                    render_manual_spec_pdf,
+                    templates,
+                    material,
+                    filled_specs,
+                    perusahaan=source.perusahaan,
+                )
+            except Exception as exc:
+                print(f"[RM ZIP] Gagal render fallback Spesifikasi: {type(exc).__name__}")
+
+    if not qc_bytes and source.qc_text_ok and source.batch:
+        try:
+            batch = {**source.batch, "qc_results": source.qc_results}
+            material = {
+                "nama_dagang": material_name,
+                "spec_parameters": source.spec_params,
+            }
+            qc_bytes = await run_in_threadpool(
+                render_manual_qc_pdf,
+                templates,
+                batch,
+                material=material,
+            )
+        except Exception as exc:
+            print(f"[RM ZIP] Gagal render fallback Catatan Pemeriksaan: {type(exc).__name__}")
+
+    documents = (
+        ("1_Spesifikasi_Bahan_Baku.pdf", spec_bytes, "Spesifikasi"),
+        ("2_Catatan_Pemeriksaan_Bahan_Baku.pdf", qc_bytes, "Catatan Pemeriksaan"),
+        ("3_CoA.pdf", coa_bytes, "CoA"),
+        ("4_Sertifikat_Halal.pdf", halal_bytes, "Sertifikat Halal"),
+        ("5_MSDS.pdf", msds_bytes, "MSDS"),
+    )
+    missing = [label for _filename, data, label in documents if not data]
+    buffer = io.BytesIO()
+    with zipfile.ZipFile(buffer, "w", compression=zipfile.ZIP_STORED) as archive:
+        for filename, data, _label in documents:
+            if data:
+                archive.writestr(filename, data)
+        if missing:
+            archive.writestr(
+                "PERHATIAN.txt",
+                "Dokumen berikut belum tersedia atau gagal diunduh:\n- " + "\n- ".join(missing),
+            )
+    return buffer.getvalue()
+
+
 def register_raw_materials_routes(
     app,
     get_current_user,
@@ -861,6 +955,100 @@ def register_raw_materials_routes(
         if limiter is not None
         else (lambda fn: fn)
     )
+    _single_zip_limit = (
+        limiter.limit(RM_SINGLE_DOC_ZIP_LIMIT, key_func=_make_rm_zip_rate_limit_key(limiter))
+        if limiter is not None
+        else (lambda fn: fn)
+    )
+
+    @app.get("/raw-materials/{raw_material_id}/documents/download-zip")
+    @_single_zip_limit
+    async def download_raw_material_document_zip(
+        raw_material_id: str,
+        request: Request,
+        perusahaan: str = "",
+        current_user: dict = Depends(get_current_user),
+    ):
+        company = (perusahaan or "").strip()
+        if company not in VALID_RM_ZIP_COMPANIES:
+            raise HTTPException(
+                status_code=400,
+                detail="Parameter perusahaan harus 'PT Erfi' atau 'PT Heka'.",
+            )
+
+        if not assert_same_tenant(current_user, {"perusahaan": company}):
+            log_activity(
+                current_user,
+                "download_zip",
+                "raw_material_documents",
+                raw_material_id,
+                f"Download dokumen bahan baku ({company})",
+                changes=[{"field": "perusahaan", "note": "ditolak: bukan milik perusahaan"}],
+                request=request,
+                outcome="rejected",
+            )
+            raise HTTPException(
+                status_code=403,
+                detail="Akses ditolak! Anda tidak memiliki akses ke dokumen perusahaan ini.",
+            )
+
+        try:
+            sources = collect_raw_material_doc_sources(company, raw_material_id=raw_material_id)
+            if not sources:
+                raise HTTPException(status_code=404, detail="Bahan baku tidak ditemukan.")
+            source = sources[0]
+            if not source.has_any_source:
+                raise HTTPException(
+                    status_code=404,
+                    detail=f"Belum ada dokumen untuk bahan baku ini pada {company}.",
+                )
+            zip_bytes = await _build_single_raw_material_doc_zip(
+                source,
+                templates,
+                _resolve_variant_components,
+            )
+        except HTTPException:
+            raise
+        except Exception as exc:
+            print(f"[RM ZIP] Gagal membangun ZIP satu bahan baku: {type(exc).__name__}")
+            log_activity(
+                current_user,
+                "download_zip",
+                "raw_material_documents",
+                raw_material_id,
+                f"Download dokumen bahan baku ({company})",
+                changes=[{"field": "zip", "note": f"gagal: {type(exc).__name__}"}],
+                request=request,
+                outcome="failed",
+            )
+            raise HTTPException(
+                status_code=500,
+                detail="Gagal menyiapkan ZIP dokumen bahan baku. Silakan coba lagi.",
+            )
+
+        material_name = source.material.get("nama_dagang") or "Bahan Baku"
+        filename = f"{_safe_zip_name(material_name, max_len=120)} - {_safe_zip_name(company)}.zip"
+        ascii_filename = filename.encode("ascii", "ignore").decode("ascii") or "Dokumen Bahan Baku.zip"
+        log_activity(
+            current_user,
+            "download_zip",
+            "raw_material_documents",
+            raw_material_id,
+            f"Download dokumen bahan baku {material_name} ({company})",
+            request=request,
+            outcome="success",
+        )
+        return Response(
+            content=zip_bytes,
+            media_type="application/zip",
+            headers={
+                "Content-Disposition": (
+                    f'attachment; filename="{ascii_filename}"; '
+                    f"filename*=UTF-8''{quote(filename)}"
+                ),
+                "Cache-Control": "no-store",
+            },
+        )
 
     @app.get("/raw-materials/documents/download-zip")
     @_zip_limit
