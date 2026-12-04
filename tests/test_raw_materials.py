@@ -1328,6 +1328,183 @@ def test_zip_download_success_erfi_heka_r2_supabase_fallback_and_lab_skip():
     print("[PASS] zip download: Erfi & Heka, R2 + Supabase guard, fallback manual PDF, skip lab & soft-delete, PERHATIAN.txt")
 
 
+def test_single_raw_material_zip_success_guards_fallback_and_errors():
+    from urllib.parse import unquote
+
+    rm_id = str(uuid.uuid4())
+    full_id = str(uuid.uuid4())
+    empty_id = str(uuid.uuid4())
+    deleted_id = str(uuid.uuid4())
+    supabase_url = "https://ci.invalid.supabase.co/storage/v1/object/public/raw-material-docs/single_spec.pdf"
+    r2_url = "https://pub-test123.r2.dev/single_msds.pdf"
+    requested_urls = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        url = str(request.url)
+        requested_urls.append(url)
+        if url == supabase_url:
+            return httpx.Response(200, content=b"%PDF-1.4 supabase-spec")
+        if url == r2_url:
+            return httpx.Response(200, content=b"%PDF-1.4 r2-msds")
+        if "/full_" in url:
+            return httpx.Response(200, content=b"%PDF-1.4 complete")
+        if url.endswith("/failed_coa.pdf"):
+            return httpx.Response(503, content=b"unavailable")
+        return httpx.Response(404, content=b"not found")
+
+    tables = {
+        "raw_materials": [
+            {
+                "id": rm_id,
+                "nama_dagang": "Niacinamide/.. özel",
+                "raw_material_components": [{"inci_name": "Niacinamide"}],
+                "raw_material_composition_variants": [],
+                "raw_material_company_docs": [
+                    {
+                        "perusahaan": "PT Erfi",
+                        "spec_sheet_file_url": supabase_url,
+                        "msds_file_url": r2_url,
+                        "spec_parameters": [{"parameter": "pH", "value": "5.5"}],
+                    },
+                    {
+                        "perusahaan": "PT Heka",
+                        "spec_sheet_file_url": None,
+                        "msds_file_url": None,
+                        "spec_parameters": [{"parameter": "Warna", "value": "Putih"}],
+                    },
+                ],
+            },
+            {
+                "id": full_id,
+                "nama_dagang": "Bahan Lengkap",
+                "raw_material_components": [],
+                "raw_material_composition_variants": [],
+                "raw_material_company_docs": [{
+                    "perusahaan": "PT Erfi",
+                    "spec_sheet_file_url": "https://ci.invalid.supabase.co/storage/v1/object/public/raw-material-docs/full_spec.pdf",
+                    "msds_file_url": "https://pub-test123.r2.dev/full_msds.pdf",
+                    "spec_parameters": [],
+                }],
+            },
+            {"id": empty_id, "nama_dagang": "Kosong", "raw_material_company_docs": []},
+            {
+                "id": deleted_id,
+                "nama_dagang": "Trash",
+                "is_deleted": True,
+                "raw_material_company_docs": [{"perusahaan": "PT Erfi", "msds_file_url": r2_url}],
+            },
+        ],
+        "raw_material_batches": [
+            {
+                "id": "lab-batch",
+                "raw_material_id": rm_id,
+                "perusahaan": "PT Erfi",
+                "kesimpulan": "lab",
+                "created_at": "2026-12-04T12:00:00Z",
+                "coa_file_url": "https://ci.invalid.supabase.co/storage/v1/object/public/raw-material-docs/lab_coa.pdf",
+            },
+            {
+                "id": "latest-batch",
+                "raw_material_id": rm_id,
+                "perusahaan": "PT Erfi",
+                "kesimpulan": "ok",
+                "created_at": "2026-12-03T12:00:00Z",
+                "coa_file_url": "https://ci.invalid.supabase.co/storage/v1/object/public/raw-material-docs/failed_coa.pdf",
+                "qc_results": [{"parameter": "Warna", "value": "Sesuai"}],
+            },
+            {
+                "id": "full-batch",
+                "raw_material_id": full_id,
+                "perusahaan": "PT Erfi",
+                "kesimpulan": "ok",
+                "created_at": "2026-12-03T13:00:00Z",
+                "qc_report_file_url": "https://ci.invalid.supabase.co/storage/v1/object/public/raw-material-docs/full_qc.pdf",
+                "coa_file_url": "https://ci.invalid.supabase.co/storage/v1/object/public/raw-material-docs/full_coa.pdf",
+                "halal_batch_file_url": "https://pub-test123.r2.dev/full_halal.pdf",
+            },
+        ],
+    }
+    transport = httpx.MockTransport(handler)
+    with _zip_client(tables, transport=transport) as (client, logs, _tpl):
+        erfi = client.get(f"/raw-materials/{rm_id}/documents/download-zip?perusahaan=PT%20Erfi")
+        assert erfi.status_code == 200, erfi.text
+        assert erfi.headers.get("cache-control") == "no-store"
+        disposition = erfi.headers["content-disposition"]
+        decoded_filename = unquote(disposition.split("filename*=UTF-8''", 1)[1])
+        assert decoded_filename == "Niacinamide özel - PT Erfi.zip", decoded_filename
+        assert "filename=\"" in disposition
+        with _zip_from_response(erfi) as archive:
+            names = set(archive.namelist())
+            assert names == {
+                "1_Spesifikasi_Bahan_Baku.pdf",
+                "2_Catatan_Pemeriksaan_Bahan_Baku.pdf",
+                "5_MSDS.pdf",
+                "PERHATIAN.txt",
+            }, names
+            assert archive.read("1_Spesifikasi_Bahan_Baku.pdf") == b"%PDF-1.4 supabase-spec"
+            assert archive.read("2_Catatan_Pemeriksaan_Bahan_Baku.pdf").startswith(b"%PDF")
+            assert archive.read("5_MSDS.pdf") == b"%PDF-1.4 r2-msds"
+            note = archive.read("PERHATIAN.txt").decode("utf-8")
+            assert "CoA" in note and "Sertifikat Halal" in note
+        assert not any(url.endswith("/lab_coa.pdf") for url in requested_urls)
+
+        full = client.get(f"/raw-materials/{full_id}/documents/download-zip?perusahaan=PT%20Erfi")
+        assert full.status_code == 200, full.text
+        with _zip_from_response(full) as archive:
+            assert set(archive.namelist()) == {
+                "1_Spesifikasi_Bahan_Baku.pdf",
+                "2_Catatan_Pemeriksaan_Bahan_Baku.pdf",
+                "3_CoA.pdf",
+                "4_Sertifikat_Halal.pdf",
+                "5_MSDS.pdf",
+            }
+            assert all(archive.read(name).startswith(b"%PDF") for name in archive.namelist())
+
+        heka = client.get(f"/raw-materials/{rm_id}/documents/download-zip?perusahaan=PT%20Heka")
+        assert heka.status_code == 200, heka.text
+        with _zip_from_response(heka) as archive:
+            assert set(archive.namelist()) == {"1_Spesifikasi_Bahan_Baku.pdf", "PERHATIAN.txt"}
+            assert archive.read("1_Spesifikasi_Bahan_Baku.pdf").startswith(b"%PDF")
+
+        assert client.get(f"/raw-materials/{empty_id}/documents/download-zip?perusahaan=PT%20Erfi").status_code == 404
+        assert client.get(f"/raw-materials/{deleted_id}/documents/download-zip?perusahaan=PT%20Erfi").status_code == 404
+        assert client.get(f"/raw-materials/{uuid.uuid4()}/documents/download-zip?perusahaan=PT%20Erfi").status_code == 404
+        assert client.get(f"/raw-materials/{rm_id}/documents/download-zip?perusahaan=PT%20Lain").status_code == 400
+
+        rejected_user = {"id": USER_ID, "role": "staff", "perusahaan": "PT Erfi"}
+        with _zip_client(tables, current_user=rejected_user, transport=transport) as (other_client, rejected_logs, _tpl):
+            forbidden = other_client.get(
+                f"/raw-materials/{rm_id}/documents/download-zip?perusahaan=PT%20Heka"
+            )
+            assert forbidden.status_code == 403
+            assert rejected_logs and rejected_logs[-1][1].get("outcome") == "rejected"
+
+        assert any(
+            args[1:4] == ("download_zip", "raw_material_documents", rm_id)
+            and kwargs.get("outcome") == "success"
+            for args, kwargs in logs
+        ), "download sukses harus memakai raw_material_id UUID untuk activity log"
+    print("[PASS] single-material ZIP: Erfi/Heka, Supabase/R2 allowlist, fallback, lab, soft-delete, tenant, 400/404")
+
+
+def test_single_raw_material_zip_rate_limit():
+    limiter = Limiter(key_func=lambda _request: "single-zip-test-user")
+    rm_id = str(uuid.uuid4())
+    tables = {
+        "raw_materials": [{"id": rm_id, "nama_dagang": "Kosong", "raw_material_company_docs": []}],
+        "raw_material_batches": [],
+    }
+    with _zip_client(tables, limiter=limiter) as (client, _logs, _tpl):
+        for _ in range(10):
+            response = client.get(
+                f"/raw-materials/{rm_id}/documents/download-zip?perusahaan=PT%20Erfi"
+            )
+            assert response.status_code == 404, response.status_code
+        limited = client.get(f"/raw-materials/{rm_id}/documents/download-zip?perusahaan=PT%20Erfi")
+        assert limited.status_code == 429, limited.status_code
+    print("[PASS] single-material ZIP rate limit: 10/minute per user")
+
+
 def test_zip_duplicate_folder_names_and_zip_slip_safety():
     transport = httpx.MockTransport(lambda req: httpx.Response(200, content=b"%PDF-1.4 ok"))
     tables = {
@@ -1452,8 +1629,12 @@ def test_raw_materials_template_has_download_buttons_in_docs_tab():
     assert "Download Folder PT Erfi" in action_bar
     assert "Download Folder PT Heka" in action_bar
     assert "downloadRmFolderZip" in html
+    assert 'class="rm-single-zip-download-btn' in html
+    assert "/raw-materials/{{ rm.id }}/documents/download-zip?perusahaan={{ company | urlencode }}" in html
+    assert 'title="Download dokumen (ZIP)"' in html
+    assert "downloadRmSingleZip" in html
     assert "Menyiapkan" in html
-    print("[PASS] template raw_materials.html: tombol download ZIP hanya di #docs-tab + feedback loading")
+    print("[PASS] template raw_materials.html: tombol folder dan per bahan ada di #docs-tab dengan feedback loading")
 
 
 ALL_TESTS = [
@@ -1484,6 +1665,8 @@ ALL_TESTS = [
     test_safe_zip_name_sanitization,
     test_collect_raw_material_doc_sources_and_page_consistency,
     test_zip_download_success_erfi_heka_r2_supabase_fallback_and_lab_skip,
+    test_single_raw_material_zip_success_guards_fallback_and_errors,
+    test_single_raw_material_zip_rate_limit,
     test_zip_duplicate_folder_names_and_zip_slip_safety,
     test_zip_errors_400_403_404_429_and_lock,
     test_raw_materials_template_has_download_buttons_in_docs_tab,

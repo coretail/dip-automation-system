@@ -506,6 +506,17 @@
                                     </label>
                                 </form>
                             {% endif %}
+                            {% if s.spec_sheet_url or s.spec_text_ok or s.msds_url or s.coa_url or s.halal_url or s.qc_report_url or s.qc_text_ok %}
+                                <button type="button"
+                                        class="rm-single-zip-download-btn text-gray-500 hover:text-indigo-600 transition cursor-pointer"
+                                        data-download-url="/raw-materials/{{ rm.id }}/documents/download-zip?perusahaan={{ company | urlencode }}"
+                                        data-fallback-name="{{ rm.nama_dagang }} - {{ company }}.zip"
+                                        onclick="return downloadRmSingleZip(this, event)"
+                                        title="Download dokumen (ZIP)"
+                                        aria-label="Download dokumen {{ rm.nama_dagang }} untuk {{ company }} (ZIP)">
+                                    <i class="fa-solid fa-file-zipper"></i>
+                                </button>
+                            {% endif %}
                             </div>
                         </td>
                         <!-- MSDS -->
@@ -2500,6 +2511,58 @@ function downloadRmFolderZip(anchor, event) {
             }
             rmZipDownloadInFlight = false;
             setRmZipButtonsBusy(anchor, false);
+        });
+
+    return false;
+}
+
+function downloadRmSingleZip(button, event) {
+    if (event) event.preventDefault();
+    if (rmZipDownloadInFlight || button.disabled) return false;
+
+    const url = button.dataset.downloadUrl;
+    const fallbackName = button.dataset.fallbackName || 'Dokumen Bahan Baku.zip';
+    const originalHtml = button.innerHTML;
+    rmZipDownloadInFlight = true;
+    button.disabled = true;
+    button.setAttribute('aria-disabled', 'true');
+    button.innerHTML = '<i class="fa-solid fa-spinner fa-spin"></i>';
+    button.classList.add('opacity-60', 'cursor-not-allowed');
+    setRmZipFeedback('', false);
+
+    fetch(url, { credentials: 'same-origin' })
+        .then(async response => {
+            if (!response.ok) {
+                let message = 'Gagal mengunduh dokumen (' + response.status + ').';
+                try {
+                    const data = await response.json();
+                    if (data && data.detail) message = data.detail;
+                } catch (e) { /* pakai pesan umum */ }
+                throw new Error(message);
+            }
+            const blob = await response.blob();
+            const filename = extractFilenameFromDisposition(
+                response.headers.get('content-disposition'), fallbackName
+            );
+            const blobUrl = URL.createObjectURL(blob);
+            const link = document.createElement('a');
+            link.href = blobUrl;
+            link.download = filename;
+            link.classList.add('hidden');
+            document.body.appendChild(link);
+            link.click();
+            document.body.removeChild(link);
+            setTimeout(() => URL.revokeObjectURL(blobUrl), 10000);
+        })
+        .catch(err => {
+            setRmZipFeedback((err && err.message) ? err.message : 'Gagal mengunduh arsip ZIP.', true);
+        })
+        .finally(() => {
+            rmZipDownloadInFlight = false;
+            button.disabled = false;
+            button.removeAttribute('aria-disabled');
+            button.innerHTML = originalHtml;
+            button.classList.remove('opacity-60', 'cursor-not-allowed');
         });
 
     return false;
