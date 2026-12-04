@@ -810,7 +810,8 @@ def register_dip_document_routes(
                         metode = current_row.get("metode", "")
                         rowspan = 1
                         j = i + 1
-                        while j < len(rows) and rows[j].get("metode") == metode and metode != "" and metode != "-":
+                        while (j < len(rows) and rows[j].get("metode") == metode and metode != "" and metode != "-"
+                               and not rows[j].get("pisah_metode")):
                             rowspan += 1
                             j += 1
                         current_row["rowspan"] = rowspan
