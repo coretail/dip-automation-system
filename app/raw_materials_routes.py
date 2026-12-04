@@ -616,11 +616,19 @@ def _fetch_raw_materials_with_batches(
 def collect_raw_material_doc_sources(
     perusahaan: str,
     *,
+    raw_material_id: str | None = None,
     supabase_client=None,
 ) -> list[RawMaterialDocSources]:
-    """Kumpulkan sumber 5 dokumen bahan baku untuk satu perusahaan tanpa I/O jaringan."""
+    """Kumpulkan sumber dokumen per perusahaan tanpa mengambil berkas dari jaringan.
+
+    ``raw_material_id`` membatasi hasil ke satu bahan baku, misalnya untuk
+    endpoint unduh dokumen per bahan baku. Tanpa filter, perilaku matriks tetap
+    mengembalikan semua bahan baku aktif.
+    """
     client = supabase_client or supabase
     materials, batches_data = _fetch_raw_materials_with_batches(client, batch_fallback_empty=False)
+    if raw_material_id is not None:
+        materials = [rm for rm in materials if str(rm.get("id")) == str(raw_material_id)]
     latest_batch_map = _build_latest_batch_map(batches_data)
     return [_build_doc_sources_for_company(rm, perusahaan, latest_batch_map) for rm in materials]
 
