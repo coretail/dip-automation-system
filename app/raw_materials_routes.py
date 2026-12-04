@@ -1,23 +1,34 @@
 """Route /raw-materials/* (master bahan baku, varian komposisi, batch/ED, dokumen company)."""
 from __future__ import annotations
 
+import asyncio
+import hashlib
 import json
+import os
+import tempfile
+import threading
+import zipfile
 from dataclasses import dataclass
 from datetime import timedelta
 from decimal import Decimal, InvalidOperation
 from typing import List
+from urllib.parse import quote
 from uuid import uuid4
 
+import httpx
 from fastapi import Depends, File, Form, HTTPException, Request, UploadFile
-from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse, Response
+from fastapi.concurrency import run_in_threadpool
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, RedirectResponse, Response
 from httpx import HTTPStatusError
 from postgrest.exceptions import APIError
+from starlette.background import BackgroundTask
 
 from app.database import supabase
 from app.file_validation import validate_pdf_bytes
 from app.flash_cookie import clean_visible_text, delete_flash_cookie, get_flash_cookie, set_flash_cookie
 from app.journal_link import normalize_journal_link, safe_journal_href
 from app.pagination import paginate_all, usage_counts
+from app.safe_fetch import fetch_storage_bytes
 from app.security import assert_same_tenant
 from app import object_store
 from app.variant_components import normalize_components, normalize_variants
@@ -639,6 +650,188 @@ def _apply_company_doc_specs(rm: dict) -> dict:
     return rm
 
 
+VALID_RM_ZIP_COMPANIES = ("PT Erfi", "PT Heka")
+RM_DOCS_ZIP_LIMIT = "3/minute"
+_ZIP_FETCH_CONCURRENCY = 6
+_ZIP_CHUNK_SIZE = 4
+_RM_ZIP_BUILD_LOCK = threading.Lock()
+
+
+def _unique_material_folder_name(material: dict, idx: int, used_names: set[str]) -> str:
+    """Bangun nama subfolder unik per bahan baku: {kode}_{nama} dengan batas panjang aman Windows."""
+    raw_kode = str(material.get("kode_bahan_baku") or "").strip()
+    kode = _safe_zip_name(raw_kode, max_len=24) if raw_kode else f"{idx:02d}"
+    nama = _safe_zip_name(str(material.get("nama_dagang") or "").strip(), max_len=60)
+    base_name = _safe_zip_name(f"{kode}_{nama}", max_len=85)
+    candidate = base_name
+    suffix = 2
+    while candidate.lower() in used_names:
+        candidate = f"{base_name}_{suffix}"
+        suffix += 1
+    used_names.add(candidate.lower())
+    return candidate
+
+
+def _remove_temp_file(path: str) -> None:
+    """Hapus file temp ZIP secara aman setelah streaming selesai."""
+    try:
+        os.unlink(path)
+    except OSError:
+        pass
+
+
+def _make_rm_zip_rate_limit_key(limiter):
+    """key_func rate limit per user (hash cookie sesi) dengan fallback IP klien."""
+    def _key(request: Request) -> str:
+        try:
+            token = request.cookies.get("access_token") if request else None
+            if token:
+                digest = hashlib.sha256(token.encode("utf-8", errors="ignore")).hexdigest()[:16]
+                return f"rm-zip-user:{digest}"
+        except Exception:
+            pass
+        try:
+            if limiter is not None and getattr(limiter, "_key_func", None) is not None:
+                return f"rm-zip-ip:{limiter._key_func(request)}"
+        except Exception:
+            pass
+        client_host = getattr(getattr(request, "client", None), "host", None) or "-"
+        return f"rm-zip-ip:{client_host}"
+
+    return _key
+
+
+async def _build_raw_material_docs_zip_file(
+    perusahaan: str,
+    active_sources: list[RawMaterialDocSources],
+    templates,
+    resolve_variant_components,
+) -> str:
+    """Bangun arsip ZIP dokumen bahan baku ke temp file (ZIP_STORED) tanpa menahan seluruh ZIP di RAM."""
+    from app.bab2_pdf import inci_text, render_manual_qc_pdf, render_manual_spec_pdf
+
+    fd, tmp_path = tempfile.mkstemp(prefix="rm_docs_", suffix=".zip")
+    os.close(fd)
+
+    root_folder = _safe_zip_name(f"Dokumen Bahan Baku - {perusahaan}")
+    used_folders: set[str] = set()
+    plan_items = [
+        (src, _unique_material_folder_name(src.material, idx, used_folders))
+        for idx, src in enumerate(active_sources, start=1)
+    ]
+
+    sem = asyncio.Semaphore(_ZIP_FETCH_CONCURRENCY)
+
+    async def _bounded_fetch(client: httpx.AsyncClient, url: str | None, label: str) -> bytes | None:
+        if not url:
+            return None
+        async with sem:
+            try:
+                return await fetch_storage_bytes(client, url, label=label, timeout=30)
+            except Exception as exc:
+                print(f"[RM ZIP] Gagal unduh {label}: {exc}")
+                return None
+
+    def _render_and_write_chunk(
+        zip_mode: str,
+        chunk_entries: list[tuple[RawMaterialDocSources, str, tuple[bytes | None, ...]]],
+    ) -> None:
+        with zipfile.ZipFile(tmp_path, zip_mode, compression=zipfile.ZIP_STORED) as zf:
+            for src, folder_name, fetched in chunk_entries:
+                nama_bahan = src.material.get("nama_dagang") or folder_name
+                spec_bytes, qc_bytes, coa_bytes, halal_bytes, msds_bytes = fetched
+
+                if spec_bytes is None and src.spec_text_ok:
+                    filled = [item for item in src.spec_params if _NormalizeSpecs.has_value(item)]
+                    if filled:
+                        rm_with_inci = {
+                            **src.material,
+                            "inci_text": inci_text(resolve_variant_components, src.material, None),
+                        }
+                        try:
+                            spec_bytes = render_manual_spec_pdf(
+                                templates, rm_with_inci, filled, perusahaan=perusahaan
+                            )
+                        except Exception as exc:
+                            print(f"[RM ZIP] Gagal render fallback Spek {nama_bahan}: {exc}")
+                            spec_bytes = None
+
+                if qc_bytes is None and src.qc_text_ok and src.batch:
+                    batch_row = {**src.batch, "qc_results": src.qc_results}
+                    mat_ctx = {
+                        "nama_dagang": src.material.get("nama_dagang"),
+                        "spec_parameters": src.spec_params,
+                    }
+                    try:
+                        qc_bytes = render_manual_qc_pdf(templates, batch_row, material=mat_ctx)
+                    except Exception as exc:
+                        print(f"[RM ZIP] Gagal render fallback CPBB {nama_bahan}: {exc}")
+                        qc_bytes = None
+
+                prefix = f"{root_folder}/{folder_name}"
+                missing: list[str] = []
+
+                if spec_bytes:
+                    zf.writestr(f"{prefix}/1_Spesifikasi_Bahan_Baku.pdf", spec_bytes)
+                else:
+                    missing.append("Spesifikasi")
+
+                if qc_bytes:
+                    zf.writestr(f"{prefix}/2_Catatan_Pemeriksaan_Bahan_Baku.pdf", qc_bytes)
+                else:
+                    missing.append("Catatan Pemeriksaan")
+
+                if coa_bytes:
+                    zf.writestr(f"{prefix}/3_CoA.pdf", coa_bytes)
+                else:
+                    missing.append("CoA")
+
+                if halal_bytes:
+                    zf.writestr(f"{prefix}/4_Sertifikat_Halal.pdf", halal_bytes)
+                else:
+                    missing.append("Sertifikat Halal")
+
+                if msds_bytes:
+                    zf.writestr(f"{prefix}/5_MSDS.pdf", msds_bytes)
+                else:
+                    missing.append("MSDS")
+
+                if missing:
+                    note = (
+                        "Dokumen berikut belum tersedia/gagal diunduh untuk bahan baku ini:\n- "
+                        + "\n- ".join(missing)
+                    )
+                    zf.writestr(f"{prefix}/PERHATIAN.txt", note)
+
+    try:
+        async with httpx.AsyncClient() as client:
+            for offset in range(0, len(plan_items), _ZIP_CHUNK_SIZE):
+                chunk = plan_items[offset : offset + _ZIP_CHUNK_SIZE]
+                fetch_tasks = []
+                for src, folder_name in chunk:
+                    nama = src.material.get("nama_dagang") or folder_name
+                    fetch_tasks.append(
+                        asyncio.gather(
+                            _bounded_fetch(client, src.spec_sheet_url, f"Spek {nama} ({perusahaan})"),
+                            _bounded_fetch(client, src.qc_report_url, f"CPBB {nama} ({perusahaan})"),
+                            _bounded_fetch(client, src.coa_url, f"CoA {nama} ({perusahaan})"),
+                            _bounded_fetch(client, src.halal_url, f"Halal {nama} ({perusahaan})"),
+                            _bounded_fetch(client, src.msds_url, f"MSDS {nama} ({perusahaan})"),
+                        )
+                    )
+                chunk_results = await asyncio.gather(*fetch_tasks)
+                chunk_entries = [
+                    (src, folder_name, tuple(docs))
+                    for (src, folder_name), docs in zip(chunk, chunk_results)
+                ]
+                zip_mode = "w" if offset == 0 else "a"
+                await run_in_threadpool(_render_and_write_chunk, zip_mode, chunk_entries)
+        return tmp_path
+    except Exception:
+        _remove_temp_file(tmp_path)
+        raise
+
+
 def register_raw_materials_routes(
     app,
     get_current_user,
@@ -651,8 +844,113 @@ def register_raw_materials_routes(
     _build_diff_changes,
     _parse_storage_url,
     _upload_msds_and_upsert_company_doc,
+    limiter=None,
 ):
     """Attach semua route /raw-materials/* ke FastAPI app (avoids circular imports)."""
+
+    _zip_limit = (
+        limiter.limit(RM_DOCS_ZIP_LIMIT, key_func=_make_rm_zip_rate_limit_key(limiter))
+        if limiter is not None
+        else (lambda fn: fn)
+    )
+
+    @app.get("/raw-materials/documents/download-zip")
+    @_zip_limit
+    async def download_raw_material_documents_zip(
+        request: Request,
+        perusahaan: str = "",
+        current_user: dict = Depends(get_current_user),
+    ):
+        """Unduh seluruh dokumen bahan baku (5 kolom matriks) untuk satu perusahaan sebagai ZIP."""
+        company = (perusahaan or "").strip()
+        if company not in VALID_RM_ZIP_COMPANIES:
+            raise HTTPException(
+                status_code=400,
+                detail="Parameter perusahaan harus 'PT Erfi' atau 'PT Heka'.",
+            )
+
+        if not assert_same_tenant(current_user, {"perusahaan": company}):
+            log_activity(
+                current_user,
+                "download_zip",
+                "raw_material_documents",
+                None,
+                f"Download folder dokumen bahan baku ({company})",
+                changes=[{"field": "perusahaan", "note": "ditolak: bukan milik perusahaan"}],
+                request=request,
+                outcome="rejected",
+            )
+            raise HTTPException(
+                status_code=403,
+                detail="Akses ditolak! Anda tidak memiliki akses ke dokumen perusahaan ini.",
+            )
+
+        if not _RM_ZIP_BUILD_LOCK.acquire(blocking=False):
+            raise HTTPException(
+                status_code=429,
+                detail="Download sedang diproses, coba lagi sebentar.",
+            )
+
+        try:
+            sources = collect_raw_material_doc_sources(company)
+            active_sources = [s for s in sources if s.has_any_source]
+            if not active_sources:
+                raise HTTPException(
+                    status_code=404,
+                    detail=f"Belum ada dokumen bahan baku untuk {company}.",
+                )
+
+            tmp_path = await _build_raw_material_docs_zip_file(
+                company,
+                active_sources,
+                templates,
+                _resolve_variant_components,
+            )
+        except HTTPException:
+            raise
+        except Exception as exc:
+            print(f"[RM ZIP] Gagal membangun ZIP dokumen bahan baku ({company}): {exc}")
+            log_activity(
+                current_user,
+                "download_zip",
+                "raw_material_documents",
+                None,
+                f"Download folder dokumen bahan baku ({company})",
+                changes=[{"field": "zip", "note": f"gagal: {type(exc).__name__}"}],
+                request=request,
+                outcome="failed",
+            )
+            raise HTTPException(
+                status_code=500,
+                detail="Gagal menyiapkan folder dokumen bahan baku. Silakan coba lagi.",
+            )
+        finally:
+            _RM_ZIP_BUILD_LOCK.release()
+
+        log_activity(
+            current_user,
+            "download_zip",
+            "raw_material_documents",
+            None,
+            f"Download folder dokumen bahan baku ({company})",
+            request=request,
+            outcome="success",
+        )
+
+        filename = f"Dokumen Bahan Baku - {company}.zip"
+        ascii_filename = filename.encode("ascii", "ignore").decode("ascii") or "Dokumen Bahan Baku.zip"
+        return FileResponse(
+            path=tmp_path,
+            media_type="application/zip",
+            headers={
+                "Content-Disposition": (
+                    f'attachment; filename="{ascii_filename}"; '
+                    f"filename*=UTF-8''{quote(filename)}"
+                ),
+                "Cache-Control": "no-store",
+            },
+            background=BackgroundTask(_remove_temp_file, tmp_path),
+        )
 
     @app.get("/raw-materials", response_class=HTMLResponse)
     async def raw_materials_page(request: Request, current_user: dict = Depends(get_current_user)):
