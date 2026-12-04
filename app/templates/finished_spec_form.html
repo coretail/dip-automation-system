@@ -95,20 +95,20 @@
         {
             title: "Pengemasan Primer",
             rows: [
-                { parameter: "Netto", spesifikasi: {{ (product.netto or '') | tojson }}, metode: "Penimbangan" },
-    { parameter: "Kebersihan", spesifikasi: "", metode: "Visual" },
-    { parameter: "Kerapihan", spesifikasi: "", metode: "Visual" },
-    { parameter: "Kebocoran", spesifikasi: "", metode: "Visual" },
-    { parameter: "Penandaan pada Kemasan", spesifikasi: "", metode: "Visual" }
+                { parameter: "Kebersihan", spesifikasi: "Bersih/Tidak ada debu (tidak kotor)", metode: "Visual" },
+                { parameter: "Kerapihan dan Kebocoran", spesifikasi: "Rapih dan tidak ada produk yang rembes", metode: "Visual" },
+                { parameter: "Jenis Kemasan & Netto", spesifikasi: "", metode: "Visual dan Penimbangan" },
+                { parameter: "Penandaan pada Kemasan (Stiker)", spesifikasi: "", metode: "Visual" }
             ]
         },
     {
         title: "Pengemasan Sekunder",
             rows: [
                 { parameter: "No NA", spesifikasi: {{ (product.no_na_produk or '') | tojson }}, metode: "Visual" },
-    { parameter: "Masa Kadaluarsa", spesifikasi: "2 tahun", metode: "Visual" },
-    { parameter: "Kesesuaian Jenis Kemasan: Innerbox, Stiker, Kemasan", spesifikasi: "", metode: "Visual" },
-    { parameter: "Penandaan pada Kemasan: Innerbox, Stiker", spesifikasi: "", metode: "Visual" }
+                { parameter: "Masa Kadaluarsa", spesifikasi: "2 tahun", metode: "Visual" },
+                // pisah_metode: sel Metode baris ini tidak digabung dengan baris di atasnya (lihat grouping di PDF)
+                { parameter: "Kesesuaian Jenis Kemasan (Innerbox)", spesifikasi: "", metode: "Visual", pisah_metode: true },
+                { parameter: "Penandaan pada Kemasan (Innerbox)", spesifikasi: "Tercantum jelas nama produk, kegunaan, cara pakai, komposisi, produsen, netto, no. batch, expired date, no. NA, 2D Barcode, dan peringatan sesuai Peraturan BPOM No. 18 tahun 2024", metode: "Visual", pisah_metode: true }
             ]
         },
     {
@@ -135,6 +135,11 @@
     function createRowElement(rowData = { parameter: '', spesifikasi: '', metode: '' }) {
         const tr = document.createElement('tr');
         tr.className = 'group';
+        // Flag tak terlihat: baris ini tidak digabung Metode-nya dengan baris di atas di PDF.
+        // Disimpan di dataset supaya tetap terbawa saat form disimpan ulang.
+        if (rowData.pisah_metode) {
+            tr.dataset.pisahMetode = '1';
+        }
 
         const inputClass = 'w-full px-2 py-1.5 text-xs border border-gray-200 rounded focus:border-indigo-500 outline-none';
 
@@ -294,7 +299,11 @@
                 const metode = row.querySelector('.row-metode').value.trim();
 
                 if (parameter || spesifikasi || metode) {
-                    rows.push({ parameter, spesifikasi, metode });
+                    const rowObj = { parameter, spesifikasi, metode };
+                    if (row.dataset.pisahMetode === '1') {
+                        rowObj.pisah_metode = true;
+                    }
+                    rows.push(rowObj);
                 }
             });
 

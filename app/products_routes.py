@@ -1013,7 +1013,8 @@ def register_products_routes(
                 # Find how many subsequent rows have the same metode
                 rowspan = 1
                 j = i + 1
-                while j < len(rows) and rows[j].get("metode") == metode and metode != "" and metode != "-":
+                while (j < len(rows) and rows[j].get("metode") == metode and metode != "" and metode != "-"
+                       and not rows[j].get("pisah_metode")):
                     rowspan += 1
                     j += 1
 

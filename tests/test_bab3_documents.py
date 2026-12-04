@@ -229,6 +229,9 @@ def test_finished_spec_pdf_embeds_logo_image_without_resource_policy_block():
         "tanggal_disetujui_formatted": "3 Desember 2026",
     })
 
+    assert "Nomor: PM/EKA/FL/017/03" in html_out
+    assert "017/02" not in html_out
+
     records: list[str] = []
 
     class _CaptureHandler(logging.Handler):
@@ -252,15 +255,7 @@ def test_finished_spec_pdf_embeds_logo_image_without_resource_policy_block():
     assert len(reader.pages[0].images) >= 1, "Page 1 of finished_spec_pdf must embed at least 1 logo image XObject"
 
 
-def test_download_finished_spec_does_not_mutate_shared_company_info():
-    shared_erfi = {
-        "nama": "PT. ERFI KARYA ABADI",
-        "logo": "/static/images/logo_erfi.png",
-        "alamat": "Jl. Test",
-        "email": "a@b.c",
-        "website": "erfi.example",
-    }
-
+def _run_download_finished_spec(shared_erfi, sections):
     class _FakeQuery:
         def __init__(self, table_name):
             self.table_name = table_name
@@ -283,7 +278,7 @@ def test_download_finished_spec_does_not_mutate_shared_company_info():
                     "tanggal_disetujui": None,
                     "kota_persetujuan": "Bogor",
                     "disetujui_oleh": "QC",
-                    "sections": [],
+                    "sections": sections,
                 }])
             return SimpleNamespace(data=[])
 
@@ -330,7 +325,56 @@ def test_download_finished_spec_does_not_mutate_shared_company_info():
     fn = fake_app.routes[("GET", "/products/{product_id}/finished-spec/download")]
     resp = asyncio.run(fn("prod-1", {"id": "u1", "role": "admin", "perusahaan": "PT Erfi"}))
     assert resp.status_code == 200
+    return resp
+
+
+def _erfi_company():
+    return {
+        "nama": "PT. ERFI KARYA ABADI",
+        "logo": "/static/images/logo_erfi.png",
+        "alamat": "Jl. Test",
+        "email": "a@b.c",
+        "website": "erfi.example",
+    }
+
+
+def _response_pdf_text(resp) -> str:
+    async def _read():
+        chunks = []
+        async for chunk in resp.body_iterator:
+            chunks.append(chunk if isinstance(chunk, bytes) else chunk.encode("utf-8"))
+        return b"".join(chunks)
+
+    reader = PdfReader(io.BytesIO(asyncio.run(_read())))
+    return "\n".join(page.extract_text() or "" for page in reader.pages)
+
+
+def test_download_finished_spec_does_not_mutate_shared_company_info():
+    shared_erfi = _erfi_company()
+    _run_download_finished_spec(shared_erfi, [])
     assert "logo_width" not in shared_erfi
+
+
+def _pengemasan_sekunder_rows(pisah: bool):
+    flag = {"pisah_metode": True} if pisah else {}
+    return [{
+        "title": "Pengemasan Sekunder",
+        "rows": [
+            {"parameter": "No NA", "spesifikasi": "NA123", "metode": "Visual"},
+            {"parameter": "Masa Kadaluarsa", "spesifikasi": "2 tahun", "metode": "Visual"},
+            {"parameter": "Kesesuaian Jenis Kemasan (Innerbox)", "spesifikasi": "", "metode": "Visual", **flag},
+            {"parameter": "Penandaan pada Kemasan (Innerbox)", "spesifikasi": "Tercantum jelas", "metode": "Visual", **flag},
+        ],
+    }]
+
+
+def test_finished_spec_pisah_metode_flag_splits_merged_metode_cells():
+    # Tanpa flag: perilaku lama dipertahankan, 4 baris "Visual" berurutan -> 1 sel gabungan.
+    text_merged = _response_pdf_text(_run_download_finished_spec(_erfi_company(), _pengemasan_sekunder_rows(False)))
+    assert text_merged.count("Visual") == 1, text_merged
+    # Dengan flag pada 2 baris terakhir: No NA + Masa Kadaluarsa tetap 1 sel, lalu masing-masing 1 sel.
+    text_split = _response_pdf_text(_run_download_finished_spec(_erfi_company(), _pengemasan_sekunder_rows(True)))
+    assert text_split.count("Visual") == 3, text_split
 
 
 def main() -> int:
