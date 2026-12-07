@@ -32,6 +32,7 @@ from fastapi.responses import HTMLResponse
 
 from app import object_store
 from app.journal_link import safe_journal_href
+from app.zip_utils import build_content_disposition
 
 # Zona waktu bisnis (WIB) — harus nilainya sama dengan main.py
 WIB = ZoneInfo("Asia/Jakarta")
@@ -442,8 +443,13 @@ def register_dip_public_routes(
             traceback.print_exc()
             raise HTTPException(status_code=500, detail="Dokumen sedang tidak dapat diproses. Silakan coba beberapa saat lagi.")
         disposition = "attachment" if as_attachment else "inline"
-        current = resp.headers.get("Content-Disposition") or f"{disposition}; filename=document.pdf"
-        resp.headers["Content-Disposition"] = re.sub(r"^(attachment|inline)", disposition, current, flags=re.IGNORECASE)
+        current = resp.headers.get("Content-Disposition") or build_content_disposition("document.pdf", disposition)
+        if re.match(r"^\s*(attachment|inline)\b", current, flags=re.IGNORECASE):
+            resp.headers["Content-Disposition"] = re.sub(
+                r"^\s*(attachment|inline)\b", disposition, current, count=1, flags=re.IGNORECASE
+            )
+        else:
+            resp.headers["Content-Disposition"] = f"{disposition}; {current}"
         if request is not None:
             _audit_public_access(product_id, bab_num, request)
         return resp

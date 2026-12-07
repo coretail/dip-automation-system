@@ -21,6 +21,7 @@ from app.pdf_assets import company_logo_image
 from app.product_attachments_routes import LAMPIRAN_CATEGORIES
 from app.security import assert_same_tenant
 from app.variant_components import prepare_line_preview
+from app.zip_utils import build_content_disposition, safe_doc_name
 from xhtml2pdf import pisa
 
 WIB = ZoneInfo("Asia/Jakarta")
@@ -826,8 +827,8 @@ def register_products_routes(
             company=data["company"],
         )
 
-        safe_name = slugify(data["product"].get("nama_produk") or "produk").replace("-", "_")
-        filename = f"Qual_Quan_Formula_{safe_name}.xlsx"
+        safe_name = safe_doc_name(data["product"].get("nama_produk") or "", fallback="Produk")
+        filename = f"Qual Quan Formula {safe_name}.xlsx"
 
         log_activity(current_user, "export", "product_qualquan_xlsx", product_id,
                      filename, request=request)
@@ -835,7 +836,7 @@ def register_products_routes(
         return StreamingResponse(
             io.BytesIO(content),
             media_type=XLSX_MIME,
-            headers={"Content-Disposition": f'attachment; filename="{filename}"'}
+            headers={"Content-Disposition": build_content_disposition(filename)}
         )
 
 
@@ -1054,10 +1055,11 @@ def register_products_routes(
         if pdf.err:
             raise HTTPException(status_code=500, detail="Gagal membuat PDF.")
 
-        filename = f"Spesifikasi_Produk_Jadi_{slugify(product['nama_produk'])}.pdf"
+        safe_name = safe_doc_name(product.get("nama_produk") or "", fallback="Produk")
+        filename = f"Spesifikasi Produk Jadi {safe_name}.pdf"
 
         return StreamingResponse(io.BytesIO(pdf.dest.getvalue()), media_type="application/pdf", headers={
-            "Content-Disposition": f"attachment; filename=\"{filename}\""
+            "Content-Disposition": build_content_disposition(filename)
         })
 
 

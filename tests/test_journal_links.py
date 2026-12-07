@@ -1,6 +1,6 @@
 """Unit test gabungan journal_link (pure-local, tanpa DB/secret):
   1. Validasi URL & normalisasi (app/journal_link.py: normalize_journal_link, safe_journal_href)
-  2. Pembuatan Daftar_Jurnal.txt ZIP Bab II (app/journal_link.py: build_daftar_jurnal)
+  2. Pembuatan Daftar Jurnal.txt ZIP Bab II (app/journal_link.py: build_daftar_jurnal)
   3. Pencocokan & rencana impor journal_link (migration/import_journal_link.py: compute_import_plan)
 
 Digabungkan pada Task 7 dari:
@@ -93,7 +93,7 @@ def test_journal_link_cases_bad():
 
 
 # =====================================================================
-# Bagian 2: build_daftar_jurnal (Daftar_Jurnal.txt ZIP Bab II)
+# Bagian 2: build_daftar_jurnal (Daftar Jurnal.txt ZIP Bab II)
 # =====================================================================
 
 

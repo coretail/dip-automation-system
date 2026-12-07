@@ -936,12 +936,30 @@ def test_qc_preview_200_pdf():
 def test_safe_zip_name_sanitization():
     assert safe_zip_name("PT Erfi") == "PT Erfi"
     assert _safe_zip_name("Aqua\u2060 / Destilata: *1.5%?") == "Aqua Destilata 1.5%"
-    assert safe_zip_name("..") == "Tanpa_Nama"
-    assert safe_zip_name(".") == "Tanpa_Nama"
+    assert safe_zip_name("..") == "Tanpa Nama"
+    assert safe_zip_name(".") == "Tanpa Nama"
     assert safe_zip_name("../etc/passwd") == "etcpasswd"
     assert safe_zip_name("Bahan..Uji..") == "BahanUji"
     assert len(safe_zip_name("A" * 100, max_len=60)) == 60
     print("[PASS] safe_zip_name: sanitasi karakter, zip-slip, dan panjang nama")
+
+
+def test_safe_doc_name_and_content_disposition():
+    from urllib.parse import unquote
+    from app.zip_utils import build_content_disposition, safe_doc_name
+
+    assert safe_doc_name("Serum Wajah 10%") == "Serum Wajah 10%"
+    assert safe_doc_name("Aqua\u2060 / Destilata: *1.5%?") == "Aqua Destilata 1.5%"
+    assert safe_doc_name("..", fallback="Produk") == "Produk"
+    assert safe_doc_name("", fallback="Perusahaan") == "Perusahaan"
+
+    cd = build_content_disposition("BAB I Dok Administrasi Serum özel.pdf")
+    assert cd.startswith('attachment; filename="BAB I Dok Administrasi Serum zel.pdf"; filename*=UTF-8\'\'')
+    assert unquote(cd.split("filename*=UTF-8''", 1)[1]) == "BAB I Dok Administrasi Serum özel.pdf"
+
+    cd_inline = build_content_disposition("BAB III Data Mutu Kosmetik Cream.pdf", disposition="inline")
+    assert cd_inline.startswith('inline; filename="BAB III Data Mutu Kosmetik Cream.pdf"; filename*=UTF-8\'\'')
+    print("[PASS] safe_doc_name & build_content_disposition: spasi utuh dan RFC 5987")
 
 
 class _HelperPageTableFake:
@@ -1298,30 +1316,30 @@ def test_zip_download_success_erfi_heka_r2_supabase_fallback_and_lab_skip():
             names = set(zf.namelist())
             assert not any("Tanpa Dokumen" in n for n in names), f"bahan tanpa dokumen tidak boleh masuk: {names}"
             assert not any("Terhapus" in n or "BB-DEL" in n for n in names), f"soft-delete tidak boleh masuk: {names}"
-            assert "Dokumen Bahan Baku - PT Erfi/BB-01_Niacinamide/1_Spesifikasi_Bahan_Baku.pdf" in names
-            assert zf.read("Dokumen Bahan Baku - PT Erfi/BB-01_Niacinamide/1_Spesifikasi_Bahan_Baku.pdf") == b"%PDF-1.4 erfi-spec"
+            assert "Dokumen Bahan Baku - PT Erfi/BB-01 Niacinamide/1 Spesifikasi Bahan Baku.pdf" in names
+            assert zf.read("Dokumen Bahan Baku - PT Erfi/BB-01 Niacinamide/1 Spesifikasi Bahan Baku.pdf") == b"%PDF-1.4 erfi-spec"
             # CPBB fallback render manual dari qc_results
-            assert "Dokumen Bahan Baku - PT Erfi/BB-01_Niacinamide/2_Catatan_Pemeriksaan_Bahan_Baku.pdf" in names
-            assert zf.read("Dokumen Bahan Baku - PT Erfi/BB-01_Niacinamide/2_Catatan_Pemeriksaan_Bahan_Baku.pdf")[:4] == b"%PDF"
+            assert "Dokumen Bahan Baku - PT Erfi/BB-01 Niacinamide/2 Catatan Pemeriksaan Bahan Baku.pdf" in names
+            assert zf.read("Dokumen Bahan Baku - PT Erfi/BB-01 Niacinamide/2 Catatan Pemeriksaan Bahan Baku.pdf")[:4] == b"%PDF"
             # R2 host lolos SSRF guard
-            assert "Dokumen Bahan Baku - PT Erfi/BB-01_Niacinamide/5_MSDS.pdf" in names
-            assert zf.read("Dokumen Bahan Baku - PT Erfi/BB-01_Niacinamide/5_MSDS.pdf") == b"%PDF-1.4 erfi-msds-r2"
+            assert "Dokumen Bahan Baku - PT Erfi/BB-01 Niacinamide/5 MSDS.pdf" in names
+            assert zf.read("Dokumen Bahan Baku - PT Erfi/BB-01 Niacinamide/5 MSDS.pdf") == b"%PDF-1.4 erfi-msds-r2"
             # CoA gagal fetch (500) + batch lab dilewati -> tercatat di PERHATIAN.txt tanpa gagalkan ZIP
-            assert "Dokumen Bahan Baku - PT Erfi/BB-01_Niacinamide/3_CoA.pdf" not in names
-            perhatian = zf.read("Dokumen Bahan Baku - PT Erfi/BB-01_Niacinamide/PERHATIAN.txt").decode("utf-8")
+            assert "Dokumen Bahan Baku - PT Erfi/BB-01 Niacinamide/3 CoA.pdf" not in names
+            perhatian = zf.read("Dokumen Bahan Baku - PT Erfi/BB-01 Niacinamide/PERHATIAN.txt").decode("utf-8")
             assert "CoA" in perhatian and "Sertifikat Halal" in perhatian
             # Bahan dengan kode kosong fallback ke {idx:02d} & spec manual PDF
-            assert "Dokumen Bahan Baku - PT Erfi/02_Bahan Manual Saja/1_Spesifikasi_Bahan_Baku.pdf" in names
-            assert zf.read("Dokumen Bahan Baku - PT Erfi/02_Bahan Manual Saja/1_Spesifikasi_Bahan_Baku.pdf")[:4] == b"%PDF"
+            assert "Dokumen Bahan Baku - PT Erfi/02 Bahan Manual Saja/1 Spesifikasi Bahan Baku.pdf" in names
+            assert zf.read("Dokumen Bahan Baku - PT Erfi/02 Bahan Manual Saja/1 Spesifikasi Bahan Baku.pdf")[:4] == b"%PDF"
 
         resp_heka = client.get("/raw-materials/documents/download-zip?perusahaan=PT%20Heka")
         assert resp_heka.status_code == 200
         with _zip_from_response(resp_heka) as zf:
             names = set(zf.namelist())
-            assert "Dokumen Bahan Baku - PT Heka/BB-01_Niacinamide/1_Spesifikasi_Bahan_Baku.pdf" in names
-            assert "Dokumen Bahan Baku - PT Heka/BB-01_Niacinamide/3_CoA.pdf" in names
-            assert "Dokumen Bahan Baku - PT Heka/BB-01_Niacinamide/4_Sertifikat_Halal.pdf" in names
-            assert zf.read("Dokumen Bahan Baku - PT Heka/BB-01_Niacinamide/4_Sertifikat_Halal.pdf") == b"%PDF-1.4 heka-halal-r2"
+            assert "Dokumen Bahan Baku - PT Heka/BB-01 Niacinamide/1 Spesifikasi Bahan Baku.pdf" in names
+            assert "Dokumen Bahan Baku - PT Heka/BB-01 Niacinamide/3 CoA.pdf" in names
+            assert "Dokumen Bahan Baku - PT Heka/BB-01 Niacinamide/4 Sertifikat Halal.pdf" in names
+            assert zf.read("Dokumen Bahan Baku - PT Heka/BB-01 Niacinamide/4 Sertifikat Halal.pdf") == b"%PDF-1.4 heka-halal-r2"
             assert not any("Bahan Manual Saja" in n for n in names)
 
         assert any(a[1] == "download_zip" and kw.get("outcome") == "success" for a, kw in logs)
@@ -1436,14 +1454,14 @@ def test_single_raw_material_zip_success_guards_fallback_and_errors():
         with _zip_from_response(erfi) as archive:
             names = set(archive.namelist())
             assert names == {
-                "1_Spesifikasi_Bahan_Baku.pdf",
-                "2_Catatan_Pemeriksaan_Bahan_Baku.pdf",
-                "5_MSDS.pdf",
+                "1 Spesifikasi Bahan Baku.pdf",
+                "2 Catatan Pemeriksaan Bahan Baku.pdf",
+                "5 MSDS.pdf",
                 "PERHATIAN.txt",
             }, names
-            assert archive.read("1_Spesifikasi_Bahan_Baku.pdf") == b"%PDF-1.4 supabase-spec"
-            assert archive.read("2_Catatan_Pemeriksaan_Bahan_Baku.pdf").startswith(b"%PDF")
-            assert archive.read("5_MSDS.pdf") == b"%PDF-1.4 r2-msds"
+            assert archive.read("1 Spesifikasi Bahan Baku.pdf") == b"%PDF-1.4 supabase-spec"
+            assert archive.read("2 Catatan Pemeriksaan Bahan Baku.pdf").startswith(b"%PDF")
+            assert archive.read("5 MSDS.pdf") == b"%PDF-1.4 r2-msds"
             note = archive.read("PERHATIAN.txt").decode("utf-8")
             assert "CoA" in note and "Sertifikat Halal" in note
         assert not any(url.endswith("/lab_coa.pdf") for url in requested_urls)
@@ -1452,19 +1470,19 @@ def test_single_raw_material_zip_success_guards_fallback_and_errors():
         assert full.status_code == 200, full.text
         with _zip_from_response(full) as archive:
             assert set(archive.namelist()) == {
-                "1_Spesifikasi_Bahan_Baku.pdf",
-                "2_Catatan_Pemeriksaan_Bahan_Baku.pdf",
-                "3_CoA.pdf",
-                "4_Sertifikat_Halal.pdf",
-                "5_MSDS.pdf",
+                "1 Spesifikasi Bahan Baku.pdf",
+                "2 Catatan Pemeriksaan Bahan Baku.pdf",
+                "3 CoA.pdf",
+                "4 Sertifikat Halal.pdf",
+                "5 MSDS.pdf",
             }
             assert all(archive.read(name).startswith(b"%PDF") for name in archive.namelist())
 
         heka = client.get(f"/raw-materials/{rm_id}/documents/download-zip?perusahaan=PT%20Heka")
         assert heka.status_code == 200, heka.text
         with _zip_from_response(heka) as archive:
-            assert set(archive.namelist()) == {"1_Spesifikasi_Bahan_Baku.pdf", "PERHATIAN.txt"}
-            assert archive.read("1_Spesifikasi_Bahan_Baku.pdf").startswith(b"%PDF")
+            assert set(archive.namelist()) == {"1 Spesifikasi Bahan Baku.pdf", "PERHATIAN.txt"}
+            assert archive.read("1 Spesifikasi Bahan Baku.pdf").startswith(b"%PDF")
 
         assert client.get(f"/raw-materials/{empty_id}/documents/download-zip?perusahaan=PT%20Erfi").status_code == 404
         assert client.get(f"/raw-materials/{deleted_id}/documents/download-zip?perusahaan=PT%20Erfi").status_code == 404
@@ -1540,15 +1558,15 @@ def test_zip_duplicate_folder_names_and_zip_slip_safety():
         resp = client.get("/raw-materials/documents/download-zip?perusahaan=PT%20Erfi")
         assert resp.status_code == 200
         with _zip_from_response(resp) as zf:
-            msds_paths = sorted(n for n in zf.namelist() if n.endswith("/5_MSDS.pdf"))
+            msds_paths = sorted(n for n in zf.namelist() if n.endswith("/5 MSDS.pdf"))
             assert len(msds_paths) == 3, f"ketiga bahan harus punya subfolder unik, dapat {msds_paths}"
             for p in msds_paths:
                 parts = p.split("/")
                 assert len(parts) == 3, f"kedalaman path harus 3 (root/subfolder/file): {p}"
                 assert ".." not in parts and "\\" not in p
                 assert len(parts[1]) <= 90, f"subfolder harus terpotong aman: {len(parts[1])}"
-            assert any("_2/" in p for p in msds_paths), f"subfolder kembar harus diberi sufiks _2: {msds_paths}"
-    print("[PASS] zip download: subfolder kembar (_2), panjang path aman, dan anti zip-slip")
+            assert any(" 2/" in p for p in msds_paths), f"subfolder kembar harus diberi sufiks spasi 2: {msds_paths}"
+    print("[PASS] zip download: subfolder kembar ( 2), panjang path aman, dan anti zip-slip")
 
 
 def test_zip_errors_400_403_404_429_and_lock():
@@ -1663,6 +1681,7 @@ ALL_TESTS = [
     test_qc_preview_403_other_tenant,
     test_qc_preview_200_pdf,
     test_safe_zip_name_sanitization,
+    test_safe_doc_name_and_content_disposition,
     test_collect_raw_material_doc_sources_and_page_consistency,
     test_zip_download_success_erfi_heka_r2_supabase_fallback_and_lab_skip,
     test_single_raw_material_zip_success_guards_fallback_and_errors,

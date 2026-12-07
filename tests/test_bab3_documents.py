@@ -377,6 +377,242 @@ def test_finished_spec_pisah_metode_flag_splits_merged_metode_cells():
     assert text_split.count("Visual") == 3, text_split
 
 
+
+
+def test_finished_spec_content_disposition_uses_spaces():
+    resp = _run_download_finished_spec(_erfi_company(), [])
+    cd = resp.headers.get("Content-Disposition") or ""
+    assert cd.startswith('attachment; filename="Spesifikasi Produk Jadi Serum Uji.pdf"; filename*=UTF-8\'\'')
+    assert "Spesifikasi%20Produk%20Jadi%20Serum%20Uji.pdf" in cd
+
+
+def test_qualquan_xlsx_content_disposition_uses_spaces():
+    class _FakeQuery:
+        def __init__(self, table_name):
+            self.table_name = table_name
+
+        def select(self, *a, **k):
+            return self
+
+        def eq(self, *a, **k):
+            return self
+
+        def order(self, *a, **k):
+            return self
+
+        def limit(self, *a, **k):
+            return self
+
+        def single(self):
+            return self
+
+        def execute(self):
+            if self.table_name == "products":
+                return SimpleNamespace(data=[{"id": "prod-1", "nama_produk": "Serum Uji", "perusahaan": "PT Erfi", "brands": {"name": "Erfi", "producers": {"name": "PT Erfi"}}}])
+            return SimpleNamespace(data=[])
+
+    class _FakeSupabase:
+        def table(self, name):
+            return _FakeQuery(name)
+
+    class _FakeApp:
+        def __init__(self):
+            self.routes = {}
+
+        def _reg(self, method, path):
+            def dec(fn):
+                self.routes[(method, path)] = fn
+                return fn
+            return dec
+
+        def get(self, path, **k):
+            return self._reg("GET", path)
+
+        def post(self, path, **k):
+            return self._reg("POST", path)
+
+    fake_app = _FakeApp()
+    tpl = Jinja2Templates(directory=str(ROOT / "app" / "templates"))
+    shared_erfi = _erfi_company()
+    register_products_routes(
+        fake_app,
+        get_current_user=lambda: {"id": "u1", "role": "admin", "perusahaan": "PT Erfi"},
+        supabase=_FakeSupabase(),
+        templates=tpl,
+        log_activity=lambda *a, **k: None,
+        compute_status_na=lambda *a, **k: {},
+        get_company_info=lambda _p: shared_erfi,
+        format_date_id=lambda _d: "-",
+        get_ed_notification_count=lambda *a, **k: 0,
+        COMPANY_INFO={"PT Erfi": shared_erfi},
+        slugify=lambda v: "serum-uji",
+        _resolve_variant_components=lambda *a, **k: [],
+        _flag_bahan_aktif=lambda *a, **k: False,
+        _build_diff_changes=lambda *a, **k: [],
+        _logo_render_width=lambda *a, **k: 100,
+        _pdf_link_callback=lambda uri, rel: uri,
+    )
+    fn = fake_app.routes[("GET", "/products/{product_id}/qualitative-quantitative/export-xlsx")]
+    req = SimpleNamespace(url=SimpleNamespace(path="/products/prod-1/qualitative-quantitative/export-xlsx"), headers={})
+    resp = asyncio.run(fn(req, "prod-1", {"id": "u1", "role": "admin", "perusahaan": "PT Erfi"}))
+    cd = resp.headers.get("Content-Disposition") or ""
+    assert cd == 'attachment; filename="Qual Quan Formula Serum Uji.xlsx"; filename*=UTF-8\'\'Qual%20Quan%20Formula%20Serum%20Uji.xlsx', cd
+
+
+def test_dip_documents_content_disposition_and_zip_naming():
+    import zipfile
+    from app.dip_documents import register_dip_document_routes
+
+    class _FakeQuery:
+        def __init__(self, table_name):
+            self.table_name = table_name
+
+        def select(self, *a, **k):
+            return self
+
+        def eq(self, *a, **k):
+            return self
+
+        def in_(self, *a, **k):
+            return self
+
+        def neq(self, *a, **k):
+            return self
+
+        def is_(self, *a, **k):
+            return self
+
+        def order(self, *a, **k):
+            return self
+
+        def limit(self, *a, **k):
+            return self
+
+        def single(self):
+            return self
+
+        def execute(self):
+            if self.table_name == "products":
+                return SimpleNamespace(data={
+                    "id": "prod-1",
+                    "nama_produk": "Serum Uji",
+                    "perusahaan": "PT Erfi",
+                    "brands": {"name": "Erfi", "producers": {"name": "PT Erfi"}},
+                })
+            if self.table_name == "product_formula_lines":
+                return SimpleNamespace(data=[{
+                    "raw_material_id": "rm-1",
+                    "variant_id": None,
+                    "persentase": 100,
+                    "raw_materials": {
+                        "id": "rm-1",
+                        "nama_dagang": "Aqua / Air",
+                        "perusahaan": "PT Erfi",
+                        "journal_link": "https://example.com/jurnal",
+                        "raw_material_components": [],
+                        "raw_material_composition_variants": [],
+                    },
+                }])
+            if self.table_name == "raw_material_batches":
+                return SimpleNamespace(data=[{
+                    "id": "b-1",
+                    "raw_material_id": "rm-1",
+                    "no_batch": "B001",
+                    "perusahaan": "PT Erfi",
+                }])
+            if self.table_name == "company_sops":
+                return SimpleNamespace(data=[])
+            return SimpleNamespace(data=[])
+
+    class _FakeSupabase:
+        def table(self, name):
+            return _FakeQuery(name)
+
+    class _FakeApp:
+        def __init__(self):
+            self.routes = {}
+
+        def _reg(self, method, path):
+            def dec(fn):
+                self.routes[(method, path)] = fn
+                return fn
+            return dec
+
+        def get(self, path, **k):
+            return self._reg("GET", path)
+
+        def post(self, path, **k):
+            return self._reg("POST", path)
+
+    fake_app = _FakeApp()
+    tpl = Jinja2Templates(directory=str(ROOT / "app" / "templates"))
+    shared_erfi = _erfi_company()
+    register_dip_document_routes(
+        fake_app,
+        get_current_user=lambda: {"id": "u1", "role": "admin", "perusahaan": "PT Erfi"},
+        templates=tpl,
+        supabase=_FakeSupabase(),
+        get_company_info=lambda _p: shared_erfi,
+        format_date_id=lambda _d: "-",
+        _apply_company_specific_docs=lambda rm, _p: rm,
+        _resolve_variant_components=lambda *a, **k: [],
+        _pdf_link_callback=lambda uri, rel: uri,
+        _logo_render_width=lambda *a, **k: 100,
+    )
+    user = {"id": "u1", "role": "admin", "perusahaan": "PT Erfi"}
+
+    r_bab1 = asyncio.run(fake_app.routes[("GET", "/products/{product_id}/bab1/download")]("prod-1", user))
+    assert r_bab1.headers["Content-Disposition"] == (
+        'attachment; filename="BAB I Dok Administrasi Serum Uji.pdf"; '
+        "filename*=UTF-8''BAB%20I%20Dok%20Administrasi%20Serum%20Uji.pdf"
+    )
+
+    r_bab2 = asyncio.run(fake_app.routes[("GET", "/products/{product_id}/bab2/download")]("prod-1", user))
+    assert r_bab2.headers["Content-Disposition"] == (
+        'attachment; filename="BAB II Data Mutu Bahan Baku Serum Uji.pdf"; '
+        "filename*=UTF-8''BAB%20II%20Data%20Mutu%20Bahan%20Baku%20Serum%20Uji.pdf"
+    )
+
+    r_bab3 = asyncio.run(fake_app.routes[("GET", "/products/{product_id}/bab3/download")]("prod-1", user))
+    assert r_bab3.headers["Content-Disposition"] == (
+        'attachment; filename="BAB III Data Mutu Kosmetik Serum Uji.pdf"; '
+        "filename*=UTF-8''BAB%20III%20Data%20Mutu%20Kosmetik%20Serum%20Uji.pdf"
+    )
+    r_bab3_prev = asyncio.run(fake_app.routes[("GET", "/products/{product_id}/bab3/preview")]("prod-1", user))
+    assert r_bab3_prev.headers["Content-Disposition"].startswith("inline; filename=")
+    assert "filename*=UTF-8''BAB%20III%20Data%20Mutu%20Kosmetik%20Serum%20Uji.pdf" in r_bab3_prev.headers["Content-Disposition"]
+
+    r_bab4 = asyncio.run(fake_app.routes[("GET", "/products/{product_id}/bab4/download")]("prod-1", user))
+    assert r_bab4.headers["Content-Disposition"] == (
+        'attachment; filename="BAB IV Data Keamanan Serum Uji.pdf"; '
+        "filename*=UTF-8''BAB%20IV%20Data%20Keamanan%20Serum%20Uji.pdf"
+    )
+    r_bab4_prev = asyncio.run(fake_app.routes[("GET", "/products/{product_id}/bab4/preview")]("prod-1", user))
+    assert r_bab4_prev.headers["Content-Disposition"].startswith("inline; filename=")
+    assert "filename*=UTF-8''BAB%20IV%20Data%20Keamanan%20Serum%20Uji.pdf" in r_bab4_prev.headers["Content-Disposition"]
+
+    r_zip = asyncio.run(fake_app.routes[("GET", "/products/{product_id}/bab2/download-zip")]("prod-1", user))
+    assert r_zip.headers["Content-Disposition"] == (
+        'attachment; filename="BAB II Data Mutu Bahan Baku Serum Uji.zip"; '
+        "filename*=UTF-8''BAB%20II%20Data%20Mutu%20Bahan%20Baku%20Serum%20Uji.zip"
+    )
+
+    async def _collect_body(resp):
+        chunks = []
+        async for chunk in resp.body_iterator:
+            chunks.append(chunk)
+        return b"".join(chunks)
+
+    zip_bytes = asyncio.run(_collect_body(r_zip))
+    with zipfile.ZipFile(io.BytesIO(zip_bytes)) as zf:
+        names = set(zf.namelist())
+    root = "BAB II Data Mutu Bahan Baku Serum Uji"
+    assert f"{root}/00 Checklist Bab II.pdf" in names, names
+    assert f"{root}/01 Aqua Air/1 Spesifikasi Bahan Baku.pdf" in names, names
+    assert f"{root}/01 Aqua Air/2 Catatan Pemeriksaan Bahan Baku.pdf" in names, names
+    assert f"{root}/Daftar Jurnal.txt" in names, names
+
+
 def main() -> int:
     tests = [(n, f) for n, f in sorted(globals().items()) if n.startswith("test_") and callable(f)]
     failures = []

@@ -77,11 +77,11 @@ def safe_journal_href(value: str | None) -> str | None:
 
 def build_daftar_jurnal(product_name: str, perusahaan: str,
                         materials: list[dict]) -> str | None:
-    """Isi file ``Daftar_Jurnal.txt`` untuk ZIP Bab II (generator dokumen).
+    """Isi file ``Daftar Jurnal.txt`` untuk ZIP Bab II (generator dokumen).
 
     Murni fungsi tanpa DB/network: ``materials`` adalah daftar dict bahan baku
     (min. kunci ``nama_dagang``, ``kode_bahan_baku``, ``journal_link``) dalam
-    URUTAN SAMA dengan penomoran folder bahan di ZIP (01_, 02_, ...), jadi
+    URUTAN SAMA dengan penomoran folder bahan di ZIP (01 , 02 , ...), jadi
     nomor entri memakai posisi ``idx`` di list, bukan urutan jurnal yang ada.
     URL jurnal HANYA ditulis sebagai teks (tidak di-fetch, bukan storage).
 

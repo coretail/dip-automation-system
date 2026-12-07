@@ -56,6 +56,7 @@ from app.dip_public import (  # noqa: E402
     register_dip_public_routes,
 )
 from app.products_routes import register_products_routes  # noqa: E402
+from app.zip_utils import build_content_disposition  # noqa: E402
 
 UUID_RE = re.compile(
     r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
@@ -1005,6 +1006,60 @@ def test_journal_link_invalid_becomes_none_no_raise():
     assert bab2_journal_link(None) is None
 
 
+
+
+def test_dip_stream_bab_preserves_utf8_filename_on_disposition_toggle():
+    app = FastAPI()
+    limiter = Limiter(key_func=lambda request: "127.0.0.1")
+
+    async def fake_bab1(_pid, _user):
+        return Response(
+            content=b"%PDF-1.4",
+            media_type="application/pdf",
+            headers={
+                "Content-Disposition": build_content_disposition("BAB I Dok Administrasi Serum özel.pdf")
+            },
+        )
+
+    register_dip_public_routes(
+        app=app,
+        templates=None,
+        supabase=FakeSupabase(
+            product={
+                "id": PID,
+                "is_deleted": False,
+                "public_access_enabled": True,
+                "public_access_token": PRODUCT_TOKEN,
+                "bpom_registered_link": False,
+                "public_access_revoked_at": None,
+                "nama_produk": "Serum özel",
+                "perusahaan": "PT Erfi",
+            }
+        ),
+        get_company_info=lambda _p: {},
+        extract_id_from_slug=lambda s: s,
+        client_ip=lambda request: "127.0.0.1",
+        apply_company_specific_docs=lambda rm, _p: rm,
+        parse_storage_url=lambda _u: (None, None),
+        bab_generators={"1": fake_bab1},
+        download_bab2_zip=None,
+        limiter=limiter,
+    )
+    client = TestClient(app)
+
+    r_inline = client.get(f"/dip/{PID}/bab1?access={PRODUCT_TOKEN}")
+    assert r_inline.status_code == 200
+    cd_inline = r_inline.headers.get("content-disposition") or ""
+    assert cd_inline.startswith("inline; ")
+    assert "filename*=UTF-8''BAB%20I%20Dok%20Administrasi%20Serum%20%C3%B6zel.pdf" in cd_inline
+
+    r_attach = client.get(f"/dip/{PID}/bab1/download?access={PRODUCT_TOKEN}")
+    assert r_attach.status_code == 200
+    cd_attach = r_attach.headers.get("content-disposition") or ""
+    assert cd_attach.startswith("attachment; ")
+    assert "filename*=UTF-8''BAB%20I%20Dok%20Administrasi%20Serum%20%C3%B6zel.pdf" in cd_attach
+
+
 ALL_TESTS = [
     test_exception_fail_closed_404,
     test_exception_fail_closed_direct,
@@ -1051,6 +1106,7 @@ ALL_TESTS = [
     test_entry_name_code_fallback,
     test_journal_link_passthrough_valid,
     test_journal_link_invalid_becomes_none_no_raise,
+    test_dip_stream_bab_preserves_utf8_filename_on_disposition_toggle,
 ]
 
 
