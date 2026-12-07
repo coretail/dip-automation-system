@@ -28,7 +28,7 @@ from app import bab2_pdf
 from app.journal_link import build_daftar_jurnal
 from app.pdf_assets import company_logo_image
 from app.safe_fetch import fetch_storage_bytes
-from app.zip_utils import safe_zip_name
+from app.zip_utils import build_content_disposition, safe_doc_name, safe_zip_name
 
 # Catatan: nama logger berubah dari "app.main" menjadi "app.dip_documents".
 logger = logging.getLogger(__name__)
@@ -336,13 +336,13 @@ def register_dip_document_routes(
         writer.write(output_buffer)
         output_buffer.seek(0)
 
-        safe_name = "".join(c for c in (product.get("nama_produk") or "Produk") if c.isalnum() or c in (" ", "-", "_")).strip()
-        filename = f"Bab2_{safe_name.replace(' ', '_')}.pdf"
+        safe_name = safe_doc_name(product.get("nama_produk") or "", fallback="Produk")
+        filename = f"BAB II Data Mutu Bahan Baku {safe_name}.pdf"
 
         return StreamingResponse(
             output_buffer,
             media_type="application/pdf",
-            headers={"Content-Disposition": f'attachment; filename="{filename}"'}
+            headers={"Content-Disposition": build_content_disposition(filename)}
         )
 
 
@@ -433,7 +433,8 @@ def register_dip_document_routes(
 
         # 5. Siapin ZIP di memory
         zip_buffer = io.BytesIO()
-        root_folder = _safe_zip_name(f"BAB II Data Mutu Bahan Baku - {product.get('nama_produk', 'Produk')}")
+        safe_product_name = safe_doc_name(product.get("nama_produk") or "", fallback="Produk")
+        root_folder = _safe_zip_name(f"BAB II Data Mutu Bahan Baku {safe_product_name}")
 
         async def fetch_bytes(client: httpx.AsyncClient, url: str, label: str):
             """Ambil bytes dokumen dari URL storage (guard SSRF). None kalau URL
@@ -451,20 +452,20 @@ def register_dip_document_routes(
             checklist_buffer = io.BytesIO()
             checklist_status = pisa.CreatePDF(src=checklist_html, dest=checklist_buffer)
             if not checklist_status.err:
-                zf.writestr(f"{root_folder}/00_Checklist_Bab_II.pdf", checklist_buffer.getvalue())
+                zf.writestr(f"{root_folder}/00 Checklist Bab II.pdf", checklist_buffer.getvalue())
 
             async with httpx.AsyncClient() as client:
                 # 5b. SOP CPKB perusahaan (kalau ada)
                 sop_bytes = await fetch_bytes(client, sop_url, f"SOP CPKB ({perusahaan})")
                 if sop_bytes:
-                    zf.writestr(f"{root_folder}/00_SOP_CPKB_{_safe_zip_name(perusahaan)}.pdf", sop_bytes)
+                    zf.writestr(f"{root_folder}/00 SOP CPKB {_safe_zip_name(perusahaan)}.pdf", sop_bytes)
 
                 # 5c. Per bahan baku -> 1 subfolder isinya: Spesifikasi+Catatan, CoA, Halal, MSDS
                 for idx, item in enumerate(materials_data, start=1):
                     material = item["material"]
                     batch = item["batch"]
                     nama_bahan = material.get("nama_dagang") or f"Bahan {idx}"
-                    folder_name = f"{idx:02d}_{_safe_zip_name(nama_bahan)}"
+                    folder_name = f"{idx:02d} {_safe_zip_name(nama_bahan)}"
 
                     # --- 1. Spesifikasi Standar: prioritas PDF asli dari supplier, fallback generate dari text ---
                     spec_sheet_url = material.get("spec_sheet_file_url")
@@ -474,13 +475,13 @@ def register_dip_document_routes(
                         spec_bytes = None
 
                     if spec_bytes:
-                        zf.writestr(f"{root_folder}/{folder_name}/1_Spesifikasi_Bahan_Baku.pdf", spec_bytes)
+                        zf.writestr(f"{root_folder}/{folder_name}/1 Spesifikasi Bahan Baku.pdf", spec_bytes)
                     else:
                         spec_html = templates.env.get_template("bab2_spec_block.html").render(item=item, index=idx, brand=brand)
                         spec_buffer = io.BytesIO()
                         spec_status = pisa.CreatePDF(src=spec_html, dest=spec_buffer)
                         if not spec_status.err:
-                            zf.writestr(f"{root_folder}/{folder_name}/1_Spesifikasi_Bahan_Baku.pdf", spec_buffer.getvalue())
+                            zf.writestr(f"{root_folder}/{folder_name}/1 Spesifikasi Bahan Baku.pdf", spec_buffer.getvalue())
                         else:
                             print(f"[BAB II ZIP] Gagal generate blok Spesifikasi bahan baku {nama_bahan}")
 
@@ -492,13 +493,13 @@ def register_dip_document_routes(
                         qc_bytes = None
 
                     if qc_bytes:
-                        zf.writestr(f"{root_folder}/{folder_name}/2_Catatan_Pemeriksaan_Bahan_Baku.pdf", qc_bytes)
+                        zf.writestr(f"{root_folder}/{folder_name}/2 Catatan Pemeriksaan Bahan Baku.pdf", qc_bytes)
                     else:
                         qc_html = templates.env.get_template("bab2_qc_block.html").render(item=item, index=idx, brand=brand)
                         qc_buffer = io.BytesIO()
                         qc_status = pisa.CreatePDF(src=qc_html, dest=qc_buffer)
                         if not qc_status.err:
-                            zf.writestr(f"{root_folder}/{folder_name}/2_Catatan_Pemeriksaan_Bahan_Baku.pdf", qc_buffer.getvalue())
+                            zf.writestr(f"{root_folder}/{folder_name}/2 Catatan Pemeriksaan Bahan Baku.pdf", qc_buffer.getvalue())
                         else:
                             print(f"[BAB II ZIP] Gagal generate blok Catatan Pemeriksaan bahan baku {nama_bahan}")
 
@@ -508,15 +509,15 @@ def register_dip_document_routes(
 
                     coa_bytes = await fetch_bytes(client, coa_url, f"CoA bahan baku {nama_bahan}")
                     if coa_bytes:
-                        zf.writestr(f"{root_folder}/{folder_name}/3_CoA.pdf", coa_bytes)
+                        zf.writestr(f"{root_folder}/{folder_name}/3 CoA.pdf", coa_bytes)
 
                     halal_bytes = await fetch_bytes(client, halal_url, f"Sertifikat Halal bahan baku {nama_bahan}")
                     if halal_bytes:
-                        zf.writestr(f"{root_folder}/{folder_name}/4_Sertifikat_Halal.pdf", halal_bytes)
+                        zf.writestr(f"{root_folder}/{folder_name}/4 Sertifikat Halal.pdf", halal_bytes)
 
                     msds_bytes = await fetch_bytes(client, msds_url, f"MSDS bahan baku {nama_bahan}")
                     if msds_bytes:
-                        zf.writestr(f"{root_folder}/{folder_name}/5_MSDS.pdf", msds_bytes)
+                        zf.writestr(f"{root_folder}/{folder_name}/5 MSDS.pdf", msds_bytes)
 
                     # Kasih catatan kalau ada dokumen yang belum diupload, biar ketauan pas dibuka foldernya
                     missing = []
@@ -530,7 +531,7 @@ def register_dip_document_routes(
                         note = "Dokumen berikut belum tersedia/gagal diunduh untuk bahan baku ini:\n- " + "\n- ".join(missing)
                         zf.writestr(f"{root_folder}/{folder_name}/PERHATIAN.txt", note)
 
-            # 5d. Daftar jurnal referensi (penomoran mengikuti folder bahan 01_, 02_, ...).
+            # 5d. Daftar jurnal referensi (penomoran mengikuti folder bahan 01 , 02 , ...).
             #     Murni teks: URL jurnal TIDAK di-fetch (bukan storage). Jurnal tidak
             #     masuk daftar missing/PERHATIAN.txt. Route ini juga dipakai hub publik
             #     (dip_public.download_bab2_zip), jadi satu perubahan mencakup keduanya.
@@ -540,22 +541,15 @@ def register_dip_document_routes(
                 [item["material"] for item in materials_data],
             )
             if daftar_jurnal is not None:
-                zf.writestr(f"{root_folder}/Daftar_Jurnal.txt", daftar_jurnal)
+                zf.writestr(f"{root_folder}/Daftar Jurnal.txt", daftar_jurnal)
 
         zip_buffer.seek(0)
-        safe_name = _safe_zip_name(product.get("nama_produk") or "Produk")
-        filename = f"BAB 2 Data Mutu Bahan Kosmetik ({safe_name}).zip"
-        ascii_filename = filename.encode("ascii", "ignore").decode("ascii") or "BAB 2 Data Mutu Bahan Kosmetik.zip"
+        filename = f"BAB II Data Mutu Bahan Baku {safe_product_name}.zip"
 
         return StreamingResponse(
             zip_buffer,
             media_type="application/zip",
-            headers={
-                "Content-Disposition": (
-                    f'attachment; filename="{ascii_filename}"; '
-                    f"filename*=UTF-8''{quote(filename)}"
-                )
-            },
+            headers={"Content-Disposition": build_content_disposition(filename)},
         )
 
 
@@ -654,13 +648,13 @@ def register_dip_document_routes(
         writer.write(output_buffer)
         output_buffer.seek(0)
 
-        safe_name = "".join(c for c in (product.get("nama_produk") or "Produk") if c.isalnum() or c in (" ", "-", "_")).strip()
-        filename = f"Bab1_{safe_name.replace(' ', '_')}.pdf"
+        safe_name = safe_doc_name(product.get("nama_produk") or "", fallback="Produk")
+        filename = f"BAB I Dok Administrasi {safe_name}.pdf"
 
         return StreamingResponse(
             output_buffer,
             media_type="application/pdf",
-            headers={"Content-Disposition": f'attachment; filename="{filename}"'}
+            headers={"Content-Disposition": build_content_disposition(filename)}
         )
 
     @app.get("/products/{product_id}/bab3/download")
@@ -867,13 +861,13 @@ def register_dip_document_routes(
         pdf_writer.write(output_pdf_io)
         output_pdf_io.seek(0)
 
-        safe_product_name = "".join([c for c in product.get('nama_produk', 'Produk') if c.isalnum() or c in (' ', '_')]).rstrip()
-        filename = f"DIP_Bab_3_{safe_product_name}.pdf"
+        safe_product_name = safe_doc_name(product.get("nama_produk") or "", fallback="Produk")
+        filename = f"BAB III Data Mutu Kosmetik {safe_product_name}.pdf"
 
         return Response(
             content=output_pdf_io.getvalue(),
             media_type="application/pdf",
-            headers={"Content-Disposition": f"attachment; filename=\"{filename}\""}
+            headers={"Content-Disposition": build_content_disposition(filename)}
         )
 
 
@@ -1042,13 +1036,13 @@ def register_dip_document_routes(
         pdf_writer.write(output_pdf_io)
         output_pdf_io.seek(0)
 
-        safe_product_name = "".join([c for c in product.get('nama_produk', 'Produk') if c.isalnum() or c in (' ', '_')]).rstrip()
-        filename = f"DIP_Bab_4_{safe_product_name}.pdf"
+        safe_product_name = safe_doc_name(product.get("nama_produk") or "", fallback="Produk")
+        filename = f"BAB IV Data Keamanan {safe_product_name}.pdf"
 
         return Response(
             content=output_pdf_io.getvalue(),
             media_type="application/pdf",
-            headers={"Content-Disposition": f"attachment; filename=\"{filename}\""}
+            headers={"Content-Disposition": build_content_disposition(filename)}
         )
 
 

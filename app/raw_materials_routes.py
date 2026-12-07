@@ -668,15 +668,15 @@ _RM_ZIP_BUILD_LOCK = threading.Lock()
 
 
 def _unique_material_folder_name(material: dict, idx: int, used_names: set[str]) -> str:
-    """Bangun nama subfolder unik per bahan baku: {kode}_{nama} dengan batas panjang aman Windows."""
+    """Bangun nama subfolder unik per bahan baku: {kode} {nama} dengan batas panjang aman Windows."""
     raw_kode = str(material.get("kode_bahan_baku") or "").strip()
     kode = _safe_zip_name(raw_kode, max_len=24) if raw_kode else f"{idx:02d}"
     nama = _safe_zip_name(str(material.get("nama_dagang") or "").strip(), max_len=60)
-    base_name = _safe_zip_name(f"{kode}_{nama}", max_len=85)
+    base_name = _safe_zip_name(f"{kode} {nama}", max_len=85)
     candidate = base_name
     suffix = 2
     while candidate.lower() in used_names:
-        candidate = f"{base_name}_{suffix}"
+        candidate = f"{base_name} {suffix}"
         suffix += 1
     used_names.add(candidate.lower())
     return candidate
@@ -782,27 +782,27 @@ async def _build_raw_material_docs_zip_file(
                 missing: list[str] = []
 
                 if spec_bytes:
-                    zf.writestr(f"{prefix}/1_Spesifikasi_Bahan_Baku.pdf", spec_bytes)
+                    zf.writestr(f"{prefix}/1 Spesifikasi Bahan Baku.pdf", spec_bytes)
                 else:
                     missing.append("Spesifikasi")
 
                 if qc_bytes:
-                    zf.writestr(f"{prefix}/2_Catatan_Pemeriksaan_Bahan_Baku.pdf", qc_bytes)
+                    zf.writestr(f"{prefix}/2 Catatan Pemeriksaan Bahan Baku.pdf", qc_bytes)
                 else:
                     missing.append("Catatan Pemeriksaan")
 
                 if coa_bytes:
-                    zf.writestr(f"{prefix}/3_CoA.pdf", coa_bytes)
+                    zf.writestr(f"{prefix}/3 CoA.pdf", coa_bytes)
                 else:
                     missing.append("CoA")
 
                 if halal_bytes:
-                    zf.writestr(f"{prefix}/4_Sertifikat_Halal.pdf", halal_bytes)
+                    zf.writestr(f"{prefix}/4 Sertifikat Halal.pdf", halal_bytes)
                 else:
                     missing.append("Sertifikat Halal")
 
                 if msds_bytes:
-                    zf.writestr(f"{prefix}/5_MSDS.pdf", msds_bytes)
+                    zf.writestr(f"{prefix}/5 MSDS.pdf", msds_bytes)
                 else:
                     missing.append("MSDS")
 
@@ -914,11 +914,11 @@ async def _build_single_raw_material_doc_zip(
             print(f"[RM ZIP] Gagal render fallback Catatan Pemeriksaan: {type(exc).__name__}")
 
     documents = (
-        ("1_Spesifikasi_Bahan_Baku.pdf", spec_bytes, "Spesifikasi"),
-        ("2_Catatan_Pemeriksaan_Bahan_Baku.pdf", qc_bytes, "Catatan Pemeriksaan"),
-        ("3_CoA.pdf", coa_bytes, "CoA"),
-        ("4_Sertifikat_Halal.pdf", halal_bytes, "Sertifikat Halal"),
-        ("5_MSDS.pdf", msds_bytes, "MSDS"),
+        ("1 Spesifikasi Bahan Baku.pdf", spec_bytes, "Spesifikasi"),
+        ("2 Catatan Pemeriksaan Bahan Baku.pdf", qc_bytes, "Catatan Pemeriksaan"),
+        ("3 CoA.pdf", coa_bytes, "CoA"),
+        ("4 Sertifikat Halal.pdf", halal_bytes, "Sertifikat Halal"),
+        ("5 MSDS.pdf", msds_bytes, "MSDS"),
     )
     missing = [label for _filename, data, label in documents if not data]
     buffer = io.BytesIO()
