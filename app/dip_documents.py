@@ -11,6 +11,7 @@ Route /dip/* (public link BPOM) TIDAK ada di modul ini - itu milik
 app/dip_public.py. Route finished-spec juga tetap di main.py.
 """
 
+import asyncio
 import io
 import logging
 import os
@@ -20,7 +21,7 @@ from urllib.parse import quote
 
 import httpx
 from fastapi import Depends, HTTPException, Response
-from fastapi.responses import RedirectResponse, StreamingResponse
+from fastapi.responses import RedirectResponse
 from pypdf import PdfReader, PdfWriter
 from xhtml2pdf import pisa
 
@@ -339,8 +340,8 @@ def register_dip_document_routes(
         safe_name = safe_doc_name(product.get("nama_produk") or "", fallback="Produk")
         filename = f"BAB II Data Mutu Bahan Baku {safe_name}.pdf"
 
-        return StreamingResponse(
-            output_buffer,
+        return Response(
+            content=output_buffer.getvalue(),
             media_type="application/pdf",
             headers={"Content-Disposition": build_content_disposition(filename)}
         )
@@ -443,7 +444,7 @@ def register_dip_document_routes(
                 return None
             return await fetch_storage_bytes(client, url, label=label, timeout=30)
 
-        with zipfile.ZipFile(zip_buffer, "w", zipfile.ZIP_DEFLATED) as zf:
+        with zipfile.ZipFile(zip_buffer, "w", zipfile.ZIP_STORED) as zf:
             # 5a. Checklist Bab II (halaman pembuka) -> PDF
             checklist_html = templates.env.get_template("bab2_checklist.html").render(
                 product=product,
@@ -467,13 +468,22 @@ def register_dip_document_routes(
                     nama_bahan = material.get("nama_dagang") or f"Bahan {idx}"
                     folder_name = f"{idx:02d} {_safe_zip_name(nama_bahan)}"
 
-                    # --- 1. Spesifikasi Standar: prioritas PDF asli dari supplier, fallback generate dari text ---
+                    # --- 1-5. Fetch dokumen bahan baku secara paralel (tetap tulis ke ZIP sekuensial) ---
                     spec_sheet_url = material.get("spec_sheet_file_url")
-                    if spec_sheet_url:
-                        spec_bytes = await fetch_bytes(client, spec_sheet_url, f"PDF Spesifikasi Asli {nama_bahan}")
-                    else:
-                        spec_bytes = None
+                    qc_report_url = batch.get("qc_report_file_url") if batch else None
+                    coa_url = batch.get("coa_file_url") if batch else None
+                    halal_url = batch.get("halal_batch_file_url") if batch else None
+                    msds_url = material.get("msds_file_url")
 
+                    spec_bytes, qc_bytes, coa_bytes, halal_bytes, msds_bytes = await asyncio.gather(
+                        fetch_bytes(client, spec_sheet_url, f"PDF Spesifikasi Asli {nama_bahan}"),
+                        fetch_bytes(client, qc_report_url, f"PDF Laporan Pemeriksaan {nama_bahan}"),
+                        fetch_bytes(client, coa_url, f"CoA bahan baku {nama_bahan}"),
+                        fetch_bytes(client, halal_url, f"Sertifikat Halal bahan baku {nama_bahan}"),
+                        fetch_bytes(client, msds_url, f"MSDS bahan baku {nama_bahan}"),
+                    )
+
+                    # --- 1. Spesifikasi Standar: prioritas PDF asli dari supplier, fallback generate dari text ---
                     if spec_bytes:
                         zf.writestr(f"{root_folder}/{folder_name}/1 Spesifikasi Bahan Baku.pdf", spec_bytes)
                     else:
@@ -486,12 +496,6 @@ def register_dip_document_routes(
                             print(f"[BAB II ZIP] Gagal generate blok Spesifikasi bahan baku {nama_bahan}")
 
                     # --- 2. Catatan Pemeriksaan Aktual: prioritas PDF laporan asli, fallback generate dari qc_results ---
-                    qc_report_url = batch.get("qc_report_file_url") if batch else None
-                    if qc_report_url:
-                        qc_bytes = await fetch_bytes(client, qc_report_url, f"PDF Laporan Pemeriksaan {nama_bahan}")
-                    else:
-                        qc_bytes = None
-
                     if qc_bytes:
                         zf.writestr(f"{root_folder}/{folder_name}/2 Catatan Pemeriksaan Bahan Baku.pdf", qc_bytes)
                     else:
@@ -503,19 +507,12 @@ def register_dip_document_routes(
                         else:
                             print(f"[BAB II ZIP] Gagal generate blok Catatan Pemeriksaan bahan baku {nama_bahan}")
 
-                    coa_url = batch.get("coa_file_url") if batch else None
-                    halal_url = batch.get("halal_batch_file_url") if batch else None
-                    msds_url = material.get("msds_file_url")
-
-                    coa_bytes = await fetch_bytes(client, coa_url, f"CoA bahan baku {nama_bahan}")
                     if coa_bytes:
                         zf.writestr(f"{root_folder}/{folder_name}/3 CoA.pdf", coa_bytes)
 
-                    halal_bytes = await fetch_bytes(client, halal_url, f"Sertifikat Halal bahan baku {nama_bahan}")
                     if halal_bytes:
                         zf.writestr(f"{root_folder}/{folder_name}/4 Sertifikat Halal.pdf", halal_bytes)
 
-                    msds_bytes = await fetch_bytes(client, msds_url, f"MSDS bahan baku {nama_bahan}")
                     if msds_bytes:
                         zf.writestr(f"{root_folder}/{folder_name}/5 MSDS.pdf", msds_bytes)
 
@@ -546,8 +543,8 @@ def register_dip_document_routes(
         zip_buffer.seek(0)
         filename = f"BAB II Data Mutu Bahan Baku {safe_product_name}.zip"
 
-        return StreamingResponse(
-            zip_buffer,
+        return Response(
+            content=zip_buffer.getvalue(),
             media_type="application/zip",
             headers={"Content-Disposition": build_content_disposition(filename)},
         )
@@ -651,8 +648,8 @@ def register_dip_document_routes(
         safe_name = safe_doc_name(product.get("nama_produk") or "", fallback="Produk")
         filename = f"BAB I Dok Administrasi {safe_name}.pdf"
 
-        return StreamingResponse(
-            output_buffer,
+        return Response(
+            content=output_buffer.getvalue(),
             media_type="application/pdf",
             headers={"Content-Disposition": build_content_disposition(filename)}
         )

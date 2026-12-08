@@ -9,7 +9,7 @@ from typing import List, Optional
 from zoneinfo import ZoneInfo
 
 from fastapi import Depends, File, Form, HTTPException, Request, UploadFile
-from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse, StreamingResponse
+from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse, Response
 
 from app import batch_coding_pdf
 from app.efek_samping import _efek_samping_meta
@@ -833,8 +833,8 @@ def register_products_routes(
         log_activity(current_user, "export", "product_qualquan_xlsx", product_id,
                      filename, request=request)
 
-        return StreamingResponse(
-            io.BytesIO(content),
+        return Response(
+            content=content,
             media_type=XLSX_MIME,
             headers={"Content-Disposition": build_content_disposition(filename)}
         )
@@ -1058,7 +1058,7 @@ def register_products_routes(
         safe_name = safe_doc_name(product.get("nama_produk") or "", fallback="Produk")
         filename = f"Spesifikasi Produk Jadi {safe_name}.pdf"
 
-        return StreamingResponse(io.BytesIO(pdf.dest.getvalue()), media_type="application/pdf", headers={
+        return Response(content=pdf.dest.getvalue(), media_type="application/pdf", headers={
             "Content-Disposition": build_content_disposition(filename)
         })
 
