@@ -620,6 +620,197 @@ def test_dip_documents_content_disposition_and_zip_naming():
     assert f"{root}/Daftar Jurnal.txt" in names, names
 
 
+def test_bab2_zip_parallel_fetch_stored_and_fallback():
+    import zipfile
+    import app.dip_documents as dip_docs
+
+    class _FakeQuery:
+        def __init__(self, table_name):
+            self.table_name = table_name
+            self.filters = {}
+
+        def select(self, *a, **k):
+            return self
+
+        def eq(self, col, val, *a, **k):
+            self.filters[col] = val
+            return self
+
+        def in_(self, *a, **k):
+            return self
+
+        def neq(self, *a, **k):
+            return self
+
+        def is_(self, *a, **k):
+            return self
+
+        def order(self, *a, **k):
+            return self
+
+        def limit(self, *a, **k):
+            return self
+
+        def single(self):
+            return self
+
+        def execute(self):
+            if self.table_name == "products":
+                return SimpleNamespace(data={
+                    "id": "prod-zip",
+                    "nama_produk": "Serum Uji",
+                    "perusahaan": "PT Erfi",
+                    "brands": {"name": "Erfi", "producers": {"name": "PT Erfi"}},
+                })
+            if self.table_name == "cpkb_raw_material":
+                return SimpleNamespace(data=[{"file_url": "https://fake.r2.dev/sop-erfi.pdf"}])
+            if self.table_name == "product_formula_lines":
+                return SimpleNamespace(data=[
+                    {
+                        "raw_material_id": "rm-1",
+                        "variant_id": None,
+                        "persentase": 80,
+                        "raw_materials": {
+                            "id": "rm-1",
+                            "nama_dagang": "Aqua / Air",
+                            "perusahaan": "PT Erfi",
+                            "spec_sheet_file_url": "https://fake.r2.dev/rm1-spec.pdf",
+                            "msds_file_url": "https://fake.r2.dev/rm1-msds.pdf",
+                            "journal_link": "https://example.com/jurnal-1",
+                            "raw_material_components": [],
+                            "raw_material_composition_variants": [],
+                        },
+                    },
+                    {
+                        "raw_material_id": "rm-2",
+                        "variant_id": None,
+                        "persentase": 20,
+                        "raw_materials": {
+                            "id": "rm-2",
+                            "nama_dagang": "Glycerin",
+                            "perusahaan": "PT Erfi",
+                            "spec_sheet_file_url": None,
+                            "msds_file_url": None,
+                            "journal_link": None,
+                            "raw_material_components": [],
+                            "raw_material_composition_variants": [],
+                        },
+                    },
+                ])
+            if self.table_name == "raw_material_batches":
+                all_batches = [
+                    {
+                        "id": "b-1",
+                        "raw_material_id": "rm-1",
+                        "no_batch": "B001",
+                        "perusahaan": "PT Erfi",
+                        "qc_report_file_url": "https://fake.r2.dev/rm1-qc.pdf",
+                        "coa_file_url": "https://fake.r2.dev/rm1-coa.pdf",
+                        "halal_batch_file_url": "https://fake.r2.dev/rm1-halal.pdf",
+                    },
+                    {
+                        "id": "b-2",
+                        "raw_material_id": "rm-2",
+                        "no_batch": "B002",
+                        "perusahaan": "PT Erfi",
+                        "qc_report_file_url": None,
+                        "coa_file_url": "https://fake.r2.dev/rm2-coa.pdf",
+                        "halal_batch_file_url": None,
+                    },
+                ]
+                rm_id = self.filters.get("raw_material_id")
+                if rm_id is not None:
+                    return SimpleNamespace(data=[b for b in all_batches if b["raw_material_id"] == rm_id])
+                return SimpleNamespace(data=all_batches)
+            return SimpleNamespace(data=[])
+
+    class _FakeSupabase:
+        def table(self, name):
+            return _FakeQuery(name)
+
+    class _FakeApp:
+        def __init__(self):
+            self.routes = {}
+
+        def _reg(self, method, path):
+            def dec(fn):
+                self.routes[(method, path)] = fn
+                return fn
+            return dec
+
+        def get(self, path, **k):
+            return self._reg("GET", path)
+
+        def post(self, path, **k):
+            return self._reg("POST", path)
+
+    fake_app = _FakeApp()
+    tpl = Jinja2Templates(directory=str(ROOT / "app" / "templates"))
+    shared_erfi = _erfi_company()
+    dip_docs.register_dip_document_routes(
+        fake_app,
+        get_current_user=lambda: {"id": "u1", "role": "admin", "perusahaan": "PT Erfi"},
+        templates=tpl,
+        supabase=_FakeSupabase(),
+        get_company_info=lambda _p: shared_erfi,
+        format_date_id=lambda _d: "-",
+        _apply_company_specific_docs=lambda rm, _p: rm,
+        _resolve_variant_components=lambda *a, **k: [],
+        _pdf_link_callback=lambda uri, rel: uri,
+        _logo_render_width=lambda *a, **k: 100,
+    )
+
+    in_flight = 0
+    max_in_flight = 0
+    orig_fetch = dip_docs.fetch_storage_bytes
+
+    async def _fake_fetch(_client, url, label="", timeout=30):
+        nonlocal in_flight, max_in_flight
+        in_flight += 1
+        max_in_flight = max(max_in_flight, in_flight)
+        try:
+            await asyncio.sleep(0.01)
+            return f"%PDF-1.4 {label} ({url})".encode("utf-8")
+        finally:
+            in_flight -= 1
+
+    dip_docs.fetch_storage_bytes = _fake_fetch
+    try:
+        user = {"id": "u1", "role": "admin", "perusahaan": "PT Erfi"}
+        r_zip = asyncio.run(fake_app.routes[("GET", "/products/{product_id}/bab2/download-zip")]("prod-zip", user))
+    finally:
+        dip_docs.fetch_storage_bytes = orig_fetch
+
+    assert max_in_flight > 1, f"Expected concurrent fetches, got max_in_flight={max_in_flight}"
+    assert getattr(r_zip, "body", None) is not None
+
+    with zipfile.ZipFile(io.BytesIO(r_zip.body)) as zf:
+        root = "BAB II Data Mutu Bahan Baku Serum Uji"
+        expected_names = [
+            f"{root}/00 Checklist Bab II.pdf",
+            f"{root}/00 SOP CPKB PT Erfi.pdf",
+            f"{root}/01 Aqua Air/1 Spesifikasi Bahan Baku.pdf",
+            f"{root}/01 Aqua Air/2 Catatan Pemeriksaan Bahan Baku.pdf",
+            f"{root}/01 Aqua Air/3 CoA.pdf",
+            f"{root}/01 Aqua Air/4 Sertifikat Halal.pdf",
+            f"{root}/01 Aqua Air/5 MSDS.pdf",
+            f"{root}/02 Glycerin/1 Spesifikasi Bahan Baku.pdf",
+            f"{root}/02 Glycerin/2 Catatan Pemeriksaan Bahan Baku.pdf",
+            f"{root}/02 Glycerin/3 CoA.pdf",
+            f"{root}/02 Glycerin/PERHATIAN.txt",
+            f"{root}/Daftar Jurnal.txt",
+        ]
+        assert zf.namelist() == expected_names, zf.namelist()
+        assert all(info.compress_type == zipfile.ZIP_STORED for info in zf.infolist()), [
+            (info.filename, info.compress_type) for info in zf.infolist()
+        ]
+        assert zf.read(f"{root}/01 Aqua Air/1 Spesifikasi Bahan Baku.pdf").startswith(b"%PDF-1.4 PDF Spesifikasi Asli")
+        assert zf.read(f"{root}/02 Glycerin/1 Spesifikasi Bahan Baku.pdf").startswith(b"%PDF")
+        assert zf.read(f"{root}/02 Glycerin/2 Catatan Pemeriksaan Bahan Baku.pdf").startswith(b"%PDF")
+        perhatian = zf.read(f"{root}/02 Glycerin/PERHATIAN.txt").decode("utf-8")
+        assert "Sertifikat Halal" in perhatian and "MSDS" in perhatian and "CoA" not in perhatian
+
+
 def main() -> int:
     tests = [(n, f) for n, f in sorted(globals().items()) if n.startswith("test_") and callable(f)]
     failures = []
