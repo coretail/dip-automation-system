@@ -20,7 +20,7 @@ from urllib.parse import quote
 
 import httpx
 from fastapi import Depends, HTTPException, Response
-from fastapi.responses import RedirectResponse, StreamingResponse
+from fastapi.responses import RedirectResponse
 from pypdf import PdfReader, PdfWriter
 from xhtml2pdf import pisa
 
@@ -339,8 +339,8 @@ def register_dip_document_routes(
         safe_name = safe_doc_name(product.get("nama_produk") or "", fallback="Produk")
         filename = f"BAB II Data Mutu Bahan Baku {safe_name}.pdf"
 
-        return StreamingResponse(
-            output_buffer,
+        return Response(
+            content=output_buffer.getvalue(),
             media_type="application/pdf",
             headers={"Content-Disposition": build_content_disposition(filename)}
         )
@@ -546,8 +546,8 @@ def register_dip_document_routes(
         zip_buffer.seek(0)
         filename = f"BAB II Data Mutu Bahan Baku {safe_product_name}.zip"
 
-        return StreamingResponse(
-            zip_buffer,
+        return Response(
+            content=zip_buffer.getvalue(),
             media_type="application/zip",
             headers={"Content-Disposition": build_content_disposition(filename)},
         )
@@ -651,8 +651,8 @@ def register_dip_document_routes(
         safe_name = safe_doc_name(product.get("nama_produk") or "", fallback="Produk")
         filename = f"BAB I Dok Administrasi {safe_name}.pdf"
 
-        return StreamingResponse(
-            output_buffer,
+        return Response(
+            content=output_buffer.getvalue(),
             media_type="application/pdf",
             headers={"Content-Disposition": build_content_disposition(filename)}
         )

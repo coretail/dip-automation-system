@@ -339,13 +339,18 @@ def _erfi_company():
 
 
 def _response_pdf_text(resp) -> str:
-    async def _read():
-        chunks = []
-        async for chunk in resp.body_iterator:
-            chunks.append(chunk if isinstance(chunk, bytes) else chunk.encode("utf-8"))
-        return b"".join(chunks)
+    if getattr(resp, "body", None) is not None:
+        raw_bytes = resp.body
+    else:
+        async def _read():
+            chunks = []
+            async for chunk in resp.body_iterator:
+                chunks.append(chunk if isinstance(chunk, bytes) else chunk.encode("utf-8"))
+            return b"".join(chunks)
 
-    reader = PdfReader(io.BytesIO(asyncio.run(_read())))
+        raw_bytes = asyncio.run(_read())
+
+    reader = PdfReader(io.BytesIO(raw_bytes))
     return "\n".join(page.extract_text() or "" for page in reader.pages)
 
 
@@ -598,6 +603,8 @@ def test_dip_documents_content_disposition_and_zip_naming():
     )
 
     async def _collect_body(resp):
+        if getattr(resp, "body", None) is not None:
+            return resp.body
         chunks = []
         async for chunk in resp.body_iterator:
             chunks.append(chunk)
