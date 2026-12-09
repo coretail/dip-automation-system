@@ -13,12 +13,16 @@ Dijalankan: python tests/test_tenant_guards.py
 """
 import asyncio
 import contextlib
+import inspect
 import io
 import json
 import os
 import sys
+from datetime import datetime, timezone
+from http.cookies import SimpleCookie
 from pathlib import Path
 from types import SimpleNamespace
+from unittest.mock import patch
 
 import httpx
 from pypdf import PdfReader, PdfWriter
@@ -32,7 +36,7 @@ ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-from fastapi import HTTPException  # noqa: E402
+from fastapi import HTTPException, UploadFile  # noqa: E402
 
 from _fakes import FakeApp, FakeRequest  # noqa: E402
 from app import (  # noqa: E402
@@ -45,6 +49,7 @@ from app import (  # noqa: E402
     sample_routes,
 )
 from app.efek_samping import register_efek_samping_routes  # noqa: E402
+from app.flash_cookie import decode_flash_value  # noqa: E402
 from app.po_routes import register_po_routes  # noqa: E402
 from app.product_attachments_routes import register_product_attachment_routes  # noqa: E402
 from app.products_routes import register_products_routes  # noqa: E402
@@ -70,6 +75,7 @@ class FakeQuery:
         self.table_name = table_name
         self.filters = []
         self._insert_payload = None
+        self._update_payload = None
         self._single = False
 
     def select(self, *_args):
@@ -86,7 +92,8 @@ class FakeQuery:
     def ilike(self, *args):
         return self
 
-    def is_(self, *args):
+    def is_(self, key, value):
+        self.filters.append(("is", key, value))
         return self
 
     def or_(self, *args):
@@ -112,7 +119,7 @@ class FakeQuery:
         return self
 
     def update(self, payload):
-        self.backend.writes.append(("update", self.table_name, payload))
+        self._update_payload = payload
         return self
 
     def delete(self):
@@ -127,15 +134,21 @@ class FakeQuery:
         rows = list(self.backend.tables.get(self.table_name, []))
         for op, key, value in self.filters:
             if op == "eq":
-                rows = [r for r in rows if r.get(key) == value]
+                rows = [r for r in rows if value is not None and r.get(key) == value]
             elif op == "neq":
                 rows = [r for r in rows if r.get(key) != value]
+            elif op == "is":
+                rows = [r for r in rows if r.get(key) is value]
+        if self._update_payload is not None:
+            for row in rows:
+                self.backend.writes.append(("update", self.table_name, self._update_payload))
+                row.update(self._update_payload)
         if self._single:
-            data = rows[0] if rows else None
+            data = dict(rows[0]) if rows else None
         elif self._insert_payload is not None:
             data = [{"id": "new-id", **self._insert_payload}]
         else:
-            data = rows
+            data = [dict(row) for row in rows]
         return SimpleNamespace(data=data)
 
 
@@ -208,14 +221,16 @@ def build_rm(ensure_variant):
     return app, w, logs
 
 
-def build_efek(tables=None, fail_tables=None, fail_calls=None):
+def build_efek(tables=None, fail_tables=None, fail_calls=None, template_env=None):
     w = FakeSupabase(tables=tables, fail_tables=fail_tables, fail_calls=fail_calls)
     app = FakeApp()
     logs = []
     register_efek_samping_routes(
         app,
         get_current_user=lambda: STAFF_ERFI,
-        templates=type("T", (), {"env": SimpleNamespace(get_template=lambda _: SimpleNamespace(render=lambda _: ""))})(),
+        templates=SimpleNamespace(
+            env=template_env or SimpleNamespace(get_template=lambda _: SimpleNamespace(render=lambda _: ""))
+        ),
         supabase=w,
         get_company_info=lambda p: {"name": p},
         format_date_id=lambda d: "01-01-2026",
@@ -706,10 +721,20 @@ def test_add_batch_parent_lookup_failure_fails_closed_before_upload_or_insert():
 # ===========================================================================
 # B. Efek samping & lampiran produk A-11/A-12 (dari test_tenant_guard_efek_lampiran.py)
 # ===========================================================================
+def _generate_efek(app, year="", half="", user=STAFF_ERFI):
+    fn = app.routes[("POST", "/products/{product_id}/monitoring-efek-samping/generate")]
+    return fn(SimpleNamespace(), PRODUCT_ID, "0", None, None, None, None, None, None, user, year, half)
+
+
+def _efek_message(response, key="error_msg"):
+    assert response.status_code == 303 and "tab=bab4" in response.headers["location"]
+    cookies = SimpleCookie(response.headers.get("set-cookie", ""))
+    return decode_flash_value(cookies[key].value)
+
+
 def test_efek_generate_other_tenant_blocked_no_writes():
     app, w, logs = build_efek(tables={"products": [_product("PT Erfi")]})
-    fn = app.routes[("POST", "/products/{product_id}/monitoring-efek-samping/generate")]
-    resp = asyncio.run(fn(SimpleNamespace(), PRODUCT_ID, "0", None, None, None, None, None, None, STAFF_HEKA))
+    resp = asyncio.run(_generate_efek(app, user=STAFF_HEKA))
     assert _status(resp) == 303 and w.writes == []
     assert any(k.get("outcome") == "rejected" for _, k in logs)
     print("[PASS] efek generate: tenant lain ditolak, nol tulis, outcome=rejected")
@@ -717,25 +742,22 @@ def test_efek_generate_other_tenant_blocked_no_writes():
 
 def test_efek_generate_same_tenant_proceeds_to_redirect_guard():
     app, w, _ = build_efek(tables={"products": [_product("PT Erfi")]})
-    fn = app.routes[("POST", "/products/{product_id}/monitoring-efek-samping/generate")]
-    resp = asyncio.run(fn(SimpleNamespace(), PRODUCT_ID, "0", None, None, None, None, None, None, STAFF_ERFI))
-    assert _status(resp) == 303
+    resp = asyncio.run(_generate_efek(app, user=STAFF_ERFI))
+    assert "tahun empat digit" in _efek_message(resp)
     print("[PASS] efek generate: tenant sama lolos guard")
 
 
 def test_efek_generate_admin_allowed():
     app, w, _ = build_efek(tables={"products": [_product("PT Erfi")]})
-    fn = app.routes[("POST", "/products/{product_id}/monitoring-efek-samping/generate")]
-    resp = asyncio.run(fn(SimpleNamespace(), PRODUCT_ID, "0", None, None, None, None, None, None, ADMIN_HEKA))
-    assert _status(resp) == 303
+    resp = asyncio.run(_generate_efek(app, user=ADMIN_HEKA))
+    assert "tahun empat digit" in _efek_message(resp)
     print("[PASS] efek generate: admin lolos")
 
 
 def test_efek_generate_no_company_row_allowed():
     app, w, _ = build_efek(tables={"products": [{**_product(), "perusahaan": None}]})
-    fn = app.routes[("POST", "/products/{product_id}/monitoring-efek-samping/generate")]
-    resp = asyncio.run(fn(SimpleNamespace(), PRODUCT_ID, "0", None, None, None, None, None, None, STAFF_HEKA))
-    assert _status(resp) == 303
+    resp = asyncio.run(_generate_efek(app, user=STAFF_HEKA))
+    assert "tahun empat digit" in _efek_message(resp)
     print("[PASS] efek generate: baris tanpa perusahaan lolos (legacy fail-open)")
 
 
@@ -861,94 +883,241 @@ def test_efek_delete_rejects_invalid_bucket_product_traversal_and_unknown_url():
     print(f"[PASS] efek delete: {len(invalid_urls)} URL tidak valid ditolak hapus storage, DB tetap direset")
 
 
-def _minimal_pdf_bytes() -> bytes:
+def _minimal_pdf_bytes(*, encrypted=False) -> bytes:
     buf = io.BytesIO()
     writer = PdfWriter()
     writer.add_blank_page(width=72, height=72)
+    if encrypted:
+        writer.encrypt("test-password")
     writer.write(buf)
     return buf.getvalue()
 
 
+_EFEK_R2_BASE = "https://pub-rmd.r2.dev"
+_EFEK_OLD_URL = f"{_EFEK_R2_BASE}/products/{PRODUCT_ID}/monitoring_efek_samping_lama.pdf"
+_EFEK_URL_COL = efek_samping.EFEK_PDF_URL
+_EFEK_PERIOD_COL = efek_samping.EFEK_PERIOD
+
+
 @contextlib.contextmanager
-def _patch_efek_generate_io(bases, old_pdf_bytes):
+def _patch_efek_generate_io(old_pdf_bytes=None, *, status=200):
     fetched_urls = []
-    uploaded = []
-    orig_bases = object_store.r2_public_bases
-    orig_upload = object_store.upload_pdf
-    orig_public_url = object_store.public_url
-    orig_httpx = efek_samping.httpx
-    orig_async_client = httpx.AsyncClient
+    uploaded = {}
+    original_client = httpx.AsyncClient
 
-    def _handler(request):
-        fetched_urls.append(str(request.url))
-        return httpx.Response(200, content=old_pdf_bytes)
+    def handler(request):
+        url = str(request.url)
+        fetched_urls.append(url)
+        if url == _EFEK_OLD_URL:
+            return httpx.Response(status, content=old_pdf_bytes)
+        path = url.removeprefix(_EFEK_R2_BASE + "/")
+        return httpx.Response(200, content=uploaded[path])
 
-    transport = httpx.MockTransport(_handler)
+    def fake_upload(bucket, path, data, *, upsert, client):
+        assert bucket == "raw-material-docs" and upsert is False
+        assert path not in uploaded
+        uploaded[path] = data
 
-    def fake_upload(bucket, path, data, client=None):
-        uploaded.append((bucket, path, data))
-        return f"R2:{bucket}/{path}"
+    transport = httpx.MockTransport(handler)
+    with (
+        _patch_efek_storage({"raw-material-docs": _EFEK_R2_BASE}) as removed,
+        patch.object(object_store, "upload_pdf", fake_upload),
+        patch.object(object_store, "public_url", lambda b, p, client: f"{_EFEK_R2_BASE}/{p}"),
+        patch.object(efek_samping, "httpx", SimpleNamespace(
+            AsyncClient=lambda: original_client(transport=transport)
+        )),
+    ):
+        yield fetched_urls, uploaded, removed
 
-    object_store.r2_public_bases = lambda: dict(bases)
-    object_store.upload_pdf = fake_upload
-    object_store.public_url = lambda b, p, client=None: f"https://pub-rmd.r2.dev/{p}"
-    efek_samping.httpx = SimpleNamespace(
-        AsyncClient=lambda *a, **k: orig_async_client(transport=transport, *a, **k)
+
+def test_efek_period_parsing_and_utc_wib_boundary():
+    assert efek_samping._current_efek_semester(datetime(2026, 6, 30, 16, 59, tzinfo=timezone.utc)) == (2026, 1)
+    assert efek_samping._current_efek_semester(datetime(2026, 6, 30, 17, 0, tzinfo=timezone.utc)) == (2026, 2)
+    assert efek_samping._next_efek_semester((2025, 2)) == (2026, 1)
+    assert efek_samping._parse_efek_period(" 2025 - h2 ") == (2025, 2)
+    for value in ("?", "2026-H3", "0000-H1", ""):
+        assert efek_samping._parse_efek_period(value) is None
+    with patch.object(efek_samping, "_current_efek_semester", return_value=(2026, 1)):
+        empty = efek_samping._efek_samping_meta({**_product(), _EFEK_PERIOD_COL: "2026-H1"})
+        assert not empty["has_pdf"] and empty["last"] is None
+        assert (empty["current_year"], empty["current_half"]) == (2026, 1)
+        for period in (None, "tidak dikenali"):
+            meta = efek_samping._efek_samping_meta({_EFEK_URL_COL: _EFEK_OLD_URL, _EFEK_PERIOD_COL: period})
+            assert meta["has_pdf"] and meta["last"] is None and meta["next_label"] is None
+        meta = efek_samping._efek_samping_meta({_EFEK_URL_COL: _EFEK_OLD_URL, _EFEK_PERIOD_COL: "2026-H1"})
+        assert meta["available_on"] == "01 Juli 2026"
+
+
+def test_efek_generate_rejects_invalid_sequence_before_storage():
+    prod = {**_product(), _EFEK_URL_COL: _EFEK_OLD_URL, _EFEK_PERIOD_COL: "2025-H2"}
+    app, w, _ = build_efek(tables={"products": [prod]})
+    with (
+        patch.object(efek_samping, "_current_efek_semester", return_value=(2026, 2)),
+        _patch_efek_generate_io() as (fetched, uploaded, removed),
+    ):
+        for year, half, expected in [
+            ("2025", "2", "sudah tercatat"),
+            ("2026", "2", "Pilih semester berikutnya"),
+            ("2027", "1", "mendatang"),
+            ("2026", "3", "valid"),
+        ]:
+            assert expected in _efek_message(asyncio.run(_generate_efek(app, year, half)))
+        prod[_EFEK_PERIOD_COL] = "tidak dikenali"
+        assert "Catat periode terakhir" in _efek_message(asyncio.run(_generate_efek(app, "2026", "1")))
+    assert w.writes == [] and not fetched and not uploaded and not removed
+
+
+def test_efek_generate_aborts_if_existing_pdf_unavailable_invalid_or_oversize():
+    for url, pdf, status, expected, should_fetch in [
+        ("https://evil.example/old.pdf", _minimal_pdf_bytes(), 200, "gagal diunduh", False),
+        (_EFEK_OLD_URL, b"", 404, "gagal diunduh", True),
+        (_EFEK_OLD_URL, b"%PDF rusak", 200, "rusak", True),
+        (_EFEK_OLD_URL, _minimal_pdf_bytes(encrypted=True), 200, "terenkripsi", True),
+    ]:
+        prod = {**_product(), _EFEK_URL_COL: url, _EFEK_PERIOD_COL: "2025-H2"}
+        app, w, _ = build_efek(tables={"products": [prod]})
+        with _patch_efek_generate_io(pdf, status=status) as (fetched, uploaded, removed):
+            resp = asyncio.run(_generate_efek(app, "2026", "1"))
+        message = _efek_message(resp)
+        assert expected in message and "Unggah PDF pengganti atau hapus laporan" in message
+        assert fetched == ([url] if should_fetch else [])
+        assert not uploaded and not removed and w.writes == [] and prod[_EFEK_URL_COL] == url
+
+    pdf = _minimal_pdf_bytes()
+    with patch.object(efek_samping, "MAX_PDF_SIZE", len(pdf)):
+        async def merge():
+            with _patch_efek_generate_io(pdf):
+                return await efek_samping._merge_efek_pdfs(_EFEK_OLD_URL, pdf)
+
+        try:
+            asyncio.run(merge())
+            raise AssertionError("hasil gabungan seharusnya ditolak jika melewati batas")
+        except efek_samping._EfekPdfError as exc:
+            assert "melebihi 10 MB" in str(exc)
+
+
+def test_efek_generates_three_semesters_preserving_order_and_dates():
+    from jinja2 import Environment, FileSystemLoader, select_autoescape
+
+    prod = {**_product(), _EFEK_PERIOD_COL: "2026-H2"}
+    app, w, logs = build_efek(
+        tables={"products": [prod]},
+        template_env=Environment(
+            loader=FileSystemLoader(ROOT / "app/templates"), autoescape=select_autoescape()
+        ),
     )
-    try:
-        yield fetched_urls, uploaded
-    finally:
-        object_store.r2_public_bases = orig_bases
-        object_store.upload_pdf = orig_upload
-        object_store.public_url = orig_public_url
-        efek_samping.httpx = orig_httpx
+    with _patch_efek_generate_io() as (fetched, uploaded, removed):
+        previous_paths = []
+        for year, half in [("2025", "1"), ("2025", "2"), ("2026", "1")]:
+            response = asyncio.run(_generate_efek(app, year, half))
+            assert "berhasil dibuat" in _efek_message(response, "success_msg")
+            previous_paths.append(prod[_EFEK_URL_COL].removeprefix(_EFEK_R2_BASE + "/"))
+        pages = PdfReader(io.BytesIO(uploaded[previous_paths[-1]])).pages
+        assert len(pages) == 3
+        for page, (period, signature) in zip(pages, [
+            ("Januari - Juni 2025", "03 Juli 2025"),
+            ("Juli - Desember 2025", "03 Januari 2026"),
+            ("Januari - Juni 2026", "03 Juli 2026"),
+        ]):
+            words = " ".join(page.extract_text().split())
+            assert period in words and signature in words, words
+        assert len(w.writes) == 3 and len(logs) == 3
+        assert fetched == [f"{_EFEK_R2_BASE}/{path}" for path in previous_paths[:2]]
+        assert removed == [("raw-material-docs", path) for path in previous_paths[:2]]
+        assert logs[2][0][5] == [
+            {"field": "Periode terakhir efek samping", "old": "2025-H2", "new": "2026-H1"},
+            {"field": "URL laporan efek samping", "old": fetched[-1], "new": prod[_EFEK_URL_COL]},
+        ]
 
 
-def test_efek_generate_disallowed_existing_url_not_fetched_and_still_publishes():
-    prod = {
-        **_product("PT Erfi"),
-        "monitoring_efek_samping_file_url": "https://evil.example/products/x/old.pdf",
-    }
-    app, w, _ = build_efek(tables={"products": [prod]})
-    fn = app.routes[("POST", "/products/{product_id}/monitoring-efek-samping/generate")]
-    old_pdf = _minimal_pdf_bytes()
-    with _patch_efek_generate_io({"raw-material-docs": "https://pub-rmd.r2.dev"}, old_pdf) as (
-        fetched_urls,
-        uploaded,
+def test_efek_record_and_correct_only_metadata_and_check_url_and_tenant():
+    prod = {**_product(), _EFEK_URL_COL: _EFEK_OLD_URL}
+    app, w, logs = build_efek(tables={"products": [prod]})
+    fn = app.routes[("POST", "/products/{product_id}/monitoring-efek-samping/record-last-period")]
+
+    def record(year, half, url=_EFEK_OLD_URL, user=STAFF_ERFI):
+        return asyncio.run(fn(SimpleNamespace(), PRODUCT_ID, url, year, half, user))
+
+    with (
+        patch.object(efek_samping, "_current_efek_semester", return_value=(2026, 1)),
+        _patch_efek_generate_io() as (fetched, uploaded, removed),
     ):
-        resp = asyncio.run(
-            fn(SimpleNamespace(), PRODUCT_ID, "0", None, None, None, None, None, None, STAFF_ERFI)
-        )
-    assert _status(resp) == 303
-    assert fetched_urls == [], f"disallowed host must not be fetched: {fetched_urls}"
-    assert len(uploaded) == 1
-    assert len(PdfReader(io.BytesIO(uploaded[0][2])).pages) == 1
-    assert any(op == "update" and tbl == "products" for op, tbl, _ in w.writes)
-    print("[PASS] efek generate: host di luar allowlist ditolak sebelum HTTP, blok baru tetap terbit")
+        assert "Akses ditolak" in _efek_message(record("2025", "2", user=STAFF_HEKA))
+        assert "sudah berubah" in _efek_message(record("2025", "2", url=_EFEK_OLD_URL + ".stale"))
+        assert "semester berjalan" in _efek_message(record("2026", "2"))
+        assert w.writes == []
+        assert "Januari - Juni 2025" in _efek_message(record("2025", "1"), "success_msg")
+        assert "Juli - Desember 2025" in _efek_message(record("2025", "2"), "success_msg")
+        assert efek_samping._efek_samping_meta(prod)["next_label"] == "Januari - Juni 2026"
+    assert prod[_EFEK_URL_COL] == _EFEK_OLD_URL and not fetched and not uploaded and not removed
+    assert w.writes == [("update", "products", {_EFEK_PERIOD_COL: p}) for p in ("2025-H1", "2025-H2")]
+    assert logs[-1][0][5] == [{"field": "Periode terakhir efek samping", "old": "2025-H1", "new": "2025-H2"}]
+    assert logs[0][1]["outcome"] == "rejected"
 
 
-def test_efek_generate_allowed_r2_existing_url_appends_pdf():
-    existing_url = f"https://pub-rmd.r2.dev/products/{PRODUCT_ID}/monitoring_efek_samping_krim.pdf"
-    prod = {
-        **_product("PT Erfi"),
-        "monitoring_efek_samping_file_url": existing_url,
+def test_efek_concurrent_same_semester_keeps_one_pdf_and_cleans_conflict():
+    prod = _product()
+    app, w, logs = build_efek(tables={"products": [prod]})
+    original_merge = efek_samping._merge_efek_pdfs
+
+    async def submit_both():
+        ready = asyncio.Event()
+        merged_count = 0
+
+        async def merge(url, pdf):
+            nonlocal merged_count
+            assert url == ""
+            merged_count += 1
+            if merged_count == 2:
+                ready.set()
+            await asyncio.wait_for(ready.wait(), timeout=5)
+            return await original_merge(url, pdf)
+
+        with patch.object(efek_samping, "_merge_efek_pdfs", merge):
+            return await asyncio.gather(
+                _generate_efek(app, "2025", "1"), _generate_efek(app, "2025", "1")
+            )
+
+    with _patch_efek_generate_io() as (_, uploaded, removed):
+        responses = asyncio.run(submit_both())
+    assert len(uploaded) == 2 and len(removed) == 1
+    assert len(w.writes) == 1 and len(logs) == 1
+    winner = prod[_EFEK_URL_COL].removeprefix(_EFEK_R2_BASE + "/")
+    assert set(uploaded) - {winner} == {removed[0][1]}
+    assert prod[_EFEK_PERIOD_COL] == "2025-H1"
+    assert sum("success_msg" in r.headers["set-cookie"] for r in responses) == 1
+    assert any("sudah berubah" in _efek_message(r) for r in responses if "error_msg" in r.headers["set-cookie"])
+
+
+def test_efek_manual_upload_clears_period_and_generic_delete_resets_both_fields():
+    product = {**_product(), _EFEK_URL_COL: _EFEK_OLD_URL, _EFEK_PERIOD_COL: "2025-H1"}
+    app, w, _ = build_finished_spec(tables={"products": [product]})
+    edit = app.routes[("POST", "/products/{product_id}/edit")]
+    remove = app.routes[("POST", "/products/{product_id}/delete-file")]
+    kwargs = {
+        name: None for name, parameter in inspect.signature(edit).parameters.items()
+        if parameter.default is not inspect.Parameter.empty
     }
-    app, w, _ = build_efek(tables={"products": [prod]})
-    fn = app.routes[("POST", "/products/{product_id}/monitoring-efek-samping/generate")]
-    old_pdf = _minimal_pdf_bytes()
-    with _patch_efek_generate_io({"raw-material-docs": "https://pub-rmd.r2.dev"}, old_pdf) as (
-        fetched_urls,
-        uploaded,
-    ):
-        resp = asyncio.run(
-            fn(SimpleNamespace(), PRODUCT_ID, "0", None, None, None, None, None, None, STAFF_ERFI)
-        )
-    assert _status(resp) == 303
-    assert fetched_urls == [existing_url], f"expected fetch of {existing_url}, got {fetched_urls}"
-    assert len(uploaded) == 1
-    assert len(PdfReader(io.BytesIO(uploaded[0][2])).pages) == 2
-    assert any(op == "update" and tbl == "products" for op, tbl, _ in w.writes)
-    print("[PASS] efek generate: URL R2 di allowlist di-fetch dan PDF lama ter-append (2 halaman)")
+    kwargs.update(
+        request=FakeRequest(), product_id=PRODUCT_ID, nama_produk=product["nama_produk"],
+        perusahaan=product["perusahaan"], current_user=STAFF_ERFI, status_na="aktif",
+        monitoring_efek_samping_file=UploadFile(io.BytesIO(_minimal_pdf_bytes()), filename="laporan.pdf"),
+    )
+    with _patch_efek_generate_io() as (fetched, uploaded, removed):
+        response = asyncio.run(edit(**kwargs))
+        assert response.headers["location"].endswith("?tab=bab4&record_efek_period=1")
+        new_url = product[_EFEK_URL_COL]
+        assert new_url != _EFEK_OLD_URL and product[_EFEK_PERIOD_COL] is None
+        assert len(w.writes) == 1
+        assert w.writes[0][2][_EFEK_URL_COL] == new_url and w.writes[0][2][_EFEK_PERIOD_COL] is None
+        product[_EFEK_PERIOD_COL] = "2025-H2"
+        response = asyncio.run(remove(FakeRequest(), PRODUCT_ID, "monitoring_efek_samping_file", STAFF_ERFI))
+        assert "berhasil dihapus" in _efek_message(response, "success_msg")
+    assert not fetched and len(uploaded) == 1
+    assert removed == [
+        ("raw-material-docs", url.removeprefix(_EFEK_R2_BASE + "/")) for url in (_EFEK_OLD_URL, new_url)
+    ]
+    assert product[_EFEK_URL_COL] is None and product[_EFEK_PERIOD_COL] is None
 
 
 def _att_tables():
@@ -1198,8 +1367,13 @@ ALL_TESTS = (
     test_efek_delete_supabase_url_removes_file,
     test_efek_delete_r2_url_and_encoded_space_removes_file,
     test_efek_delete_rejects_invalid_bucket_product_traversal_and_unknown_url,
-    test_efek_generate_disallowed_existing_url_not_fetched_and_still_publishes,
-    test_efek_generate_allowed_r2_existing_url_appends_pdf,
+    test_efek_period_parsing_and_utc_wib_boundary,
+    test_efek_generate_rejects_invalid_sequence_before_storage,
+    test_efek_generate_aborts_if_existing_pdf_unavailable_invalid_or_oversize,
+    test_efek_generates_three_semesters_preserving_order_and_dates,
+    test_efek_record_and_correct_only_metadata_and_check_url_and_tenant,
+    test_efek_concurrent_same_semester_keeps_one_pdf_and_cleans_conflict,
+    test_efek_manual_upload_clears_period_and_generic_delete_resets_both_fields,
     test_lampiran_get_other_tenant_redirect_no_list,
     test_lampiran_upload_other_tenant_blocked_no_storage,
     test_lampiran_edit_cross_product_403,
