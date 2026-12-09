@@ -24,6 +24,7 @@ from app.csrf_guard import CsrfGuardMiddleware
 from app.database import supabase
 from app.flash_cookie import clean_visible_text, decode_flash_value, set_flash_cookie
 from app.object_store import parse_storage_url as _parse_storage_url
+from app.request_timing import RequestTimingMiddleware
 
 
 def _apply_company_specific_docs(rm: dict, perusahaan: str) -> dict:
@@ -461,6 +462,7 @@ class SecurityHeadersMiddleware:
 # Guard DULU, SecurityHeaders SESUDAH → SecurityHeaders membungkus guard,
 # jadi respons 403 dari guard tetap mendapat security headers.
 app.add_middleware(CsrfGuardMiddleware)
+app.add_middleware(RequestTimingMiddleware)
 app.add_middleware(SecurityHeadersMiddleware)
 
 # Rate limiter (proteksi brute-force di /login, dibatasi per-IP)

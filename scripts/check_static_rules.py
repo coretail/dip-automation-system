@@ -205,7 +205,7 @@ def _strip_jinja_for_node(source: str) -> str:
 
 def _check_inline_javascript(inline_scripts: Iterable[tuple[Path, str, int]], findings: list[str]) -> None:
     try:
-        subprocess.run(["node", "--version"], check=True, capture_output=True, text=True)
+        subprocess.run(["node", "--version"], check=True, capture_output=True, encoding="utf-8")
     except (OSError, subprocess.CalledProcessError) as exc:
         _fail(findings, f"Node.js is required for inline JavaScript checks: {exc}")
         return
@@ -217,7 +217,7 @@ def _check_inline_javascript(inline_scripts: Iterable[tuple[Path, str, int]], fi
             handle.write(source)
             temp_path = Path(handle.name)
         try:
-            proc = subprocess.run(["node", "--check", str(temp_path)], capture_output=True, text=True)
+            proc = subprocess.run(["node", "--check", str(temp_path)], capture_output=True, encoding="utf-8")
             if proc.returncode:
                 detail = (proc.stderr or proc.stdout).strip().splitlines()
                 relevant = next((entry for entry in detail if "SyntaxError" in entry or "Error:" in entry), "node --check failed")

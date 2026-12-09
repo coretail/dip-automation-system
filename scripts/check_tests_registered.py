@@ -35,14 +35,14 @@ def _collect_repo_test_files() -> set[str]:
             ["git", "ls-files", "tests/*.py"],
             cwd=ROOT,
             capture_output=True,
-            text=True,
+            encoding="utf-8",
             check=True,
         )
         untracked = subprocess.run(
             ["git", "ls-files", "--others", "--exclude-standard", "tests/*.py"],
             cwd=ROOT,
             capture_output=True,
-            text=True,
+            encoding="utf-8",
             check=True,
         )
         paths: set[str] = set()
