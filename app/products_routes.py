@@ -12,10 +12,18 @@ from fastapi import Depends, File, Form, HTTPException, Request, UploadFile
 from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse, Response
 
 from app import batch_coding_pdf
-from app.efek_samping import _efek_samping_meta
+from app.efek_samping import (
+    EFEK_CONFLICT,
+    EFEK_PDF_URL,
+    EFEK_PERIOD,
+    _efek_samping_meta,
+    delete_efek_samping_report,
+    publish_efek_samping_pdf,
+    upload_efek_samping_pdf,
+)
 from app.excel_generator import XLSX_MIME, build_formula_workbook
 from app import object_store
-from app.file_validation import validate_pdf_bytes
+from app.file_validation import MAX_PDF_SIZE, validate_pdf_bytes
 from app.flash_cookie import clean_visible_text, delete_flash_cookie, get_flash_cookie, set_flash_cookie
 from app.pdf_assets import company_logo_image
 from app.product_attachments_routes import LAMPIRAN_CATEGORIES
@@ -1399,6 +1407,19 @@ def register_products_routes(
                 set_flash_cookie(response, "error_msg", formula_msg)
                 return response
 
+        edit_url = f"/products/{product_id}/edit"
+        bab4_url = f"{edit_url}?tab=bab4"
+        efek_pdf = None
+        if monitoring_efek_samping_file and monitoring_efek_samping_file.filename:
+            efek_pdf = await monitoring_efek_samping_file.read(MAX_PDF_SIZE + 1)
+            upload_error = validate_pdf_bytes(efek_pdf, "PDF laporan efek samping")
+            if upload_error:
+                if len(efek_pdf) > MAX_PDF_SIZE:
+                    raise HTTPException(status_code=413, detail=upload_error)
+                response = RedirectResponse(url=bab4_url, status_code=303)
+                set_flash_cookie(response, "error_msg", upload_error)
+                return response
+
         update_payload = {
             "nama_produk": nama_produk,
             "perusahaan": perusahaan,
@@ -1470,7 +1491,6 @@ def register_products_routes(
             "hasil_stabilitas_file_url": (hasil_stabilitas_file, "hasil_stabilitas"),
             # Bab 4
             "laporan_keamanan_file_url": (laporan_keamanan_file, "laporan_keamanan"),
-            "monitoring_efek_samping_file_url": (monitoring_efek_samping_file, "monitoring_efek_samping"),
             "data_klaim_file_url": (data_klaim_file, "data_klaim"),
             "desain_primer_file_url": (desain_primer_file, "desain_primer"),
             "desain_sekunder_file_url": (desain_sekunder_file, "desain_sekunder"),
@@ -1486,7 +1506,27 @@ def register_products_routes(
                     raise he
                 print(f"Gagal upload {key_suffix} produk {product_id}: {he}")
 
-        supabase.table("products").update(update_payload).eq("id", product_id).execute()
+        if efek_pdf is not None:
+            try:
+                path, uploaded_url = upload_efek_samping_pdf(supabase, old_product["id"], efek_pdf)
+            except Exception:
+                response = RedirectResponse(url=bab4_url, status_code=303)
+                set_flash_cookie(response, "error_msg", "Gagal mengunggah PDF laporan efek samping.")
+                return response
+            update_payload.update({EFEK_PDF_URL: uploaded_url, EFEK_PERIOD: None})
+            try:
+                updated = publish_efek_samping_pdf(supabase, old_product, update_payload, path)
+            except Exception:
+                response = RedirectResponse(url=bab4_url, status_code=303)
+                set_flash_cookie(response, "error_msg", "Status penyimpanan PDF belum terkonfirmasi. Periksa Bab 4.")
+                return response
+            if not updated:
+                response = RedirectResponse(url=bab4_url, status_code=303)
+                set_flash_cookie(response, "error_msg", EFEK_CONFLICT)
+                return response
+            edit_url = f"{bab4_url}&record_efek_period=1"
+        else:
+            supabase.table("products").update(update_payload).eq("id", product_id).execute()
 
         # --- Simpan Susunan Formula Bab 2 lewat fungsi transaksi Postgres ---
         # Jalur TULIS SATU-SATUNYA untuk formula Bab 2:
@@ -1575,6 +1615,7 @@ def register_products_routes(
             "hasil_stabilitas_file_url": "File Hasil Stabilitas",
             "laporan_keamanan_file_url": "File Laporan Keamanan",
             "monitoring_efek_samping_file_url": "File Monitoring Efek Samping",
+            EFEK_PERIOD: "Periode terakhir efek samping",
             "data_klaim_file_url": "File Data Klaim",
             "desain_primer_file_url": "File Desain Primer",
             "desain_sekunder_file_url": "File Desain Sekunder",
@@ -1602,7 +1643,7 @@ def register_products_routes(
             failed_changes.append({"field": "Formula Bab 2", "note": formula_note})
             log_activity(current_user, "update", "product", product_id, nama_produk,
                          failed_changes, request=request, outcome="failed")
-            response = RedirectResponse(url=f"/products/{product_id}/edit", status_code=303)
+            response = RedirectResponse(url=edit_url, status_code=303)
             set_flash_cookie(response, "error_msg", formula_error_msg)
             return response
 
@@ -1610,7 +1651,7 @@ def register_products_routes(
             log_activity(current_user, "update", "product", product_id, nama_produk,
                          product_changes, request=request)
 
-        response = RedirectResponse(url=f"/products/{product_id}/edit", status_code=303)
+        response = RedirectResponse(url=edit_url, status_code=303)
         set_flash_cookie(response, "success_msg", f"Data & dokumen DIP produk '{nama_produk}' berhasil diperbarui!")
         return response
 
@@ -1645,6 +1686,11 @@ def register_products_routes(
                 request=request, outcome="rejected",
             )
             raise HTTPException(status_code=400, detail="Field file tidak valid.")
+
+        if field_name == "monitoring_efek_samping_file":
+            return delete_efek_samping_report(
+                request, product_id, current_user, supabase=supabase, log_activity=log_activity
+            )
 
         db_field = field_name + "_url"
         label = FIELD_LABELS[field_name]
