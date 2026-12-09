@@ -49,7 +49,7 @@
             onchange="validateFileSize(this)">
         {% if file_url %}
         <button type="submit" form="delete-file-form" name="field_name" value="{{ field_name }}"
-            onclick="return confirm('Yakin hapus PDF ini? File akan dihapus permanen.')"
+            onclick="return confirm('{{ 'Hapus laporan? File dan catatan periode akan dihapus.' if field_name == 'monitoring_efek_samping_file' else 'Yakin hapus PDF ini? File akan dihapus permanen.' }}')"
             class="shrink-0 inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-red-600 bg-red-50 hover:bg-red-100 rounded-md transition">
             <i class="fa-solid fa-trash-can"></i> Hapus
         </button>
@@ -876,31 +876,38 @@
             product.laporan_keamanan_file_url, 'Dokumen evaluasi & penilaian keamanan produk dari Qualified Safety
             Assessor.') }}
             {{ pdf_upload_card('3. Laporan / Data Monitoring Efek Samping (Cosmetovigilance)',
-            'monitoring_efek_samping_file', product.monitoring_efek_samping_file_url, 'Catatan/rekapan evaluasi efek
-            tidak diinginkan khusus untuk produk ini. Generate per semester akan menambahkan blok baru di PDF yang sama
-            (append).') }}
-            {% if product.monitoring_efek_samping_file_url %}
-            <div class="flex justify-end mt-2">
-                <button type="button"
-                    onclick='if(confirm("Yakin ingin menghapus laporan Monitoring Efek Samping untuk produk: " + {{ product.nama_produk | tojson }} + "? File akan dihapus permanen dan progress periode akan di-reset.")) { fetch("/products/{{ product.id }}/monitoring-efek-samping/delete", {method: "POST"}).then(r => window.location.reload()); }'
-                    class="text-xs font-semibold text-red-600 hover:text-red-700 hover:underline">
-                    <i class="fa-solid fa-trash-can mr-1"></i> Hapus Laporan MESK
-                </button>
-            </div>
-            {% endif %}
+            'monitoring_efek_samping_file', product.monitoring_efek_samping_file_url if efek_samping.has_pdf else none,
+            'Setiap semester ditambahkan ke PDF laporan. Upload PDF manual akan mengganti laporan dan mengosongkan catatan periode.') }}
             <div class="p-4 bg-white rounded-lg border border-indigo-100 -mt-2">
                 <div class="flex flex-wrap items-center justify-between gap-3">
                     <div class="text-xs text-gray-600 space-y-0.5">
-                        <p>Periode terakhir: <span class="font-semibold text-gray-900">{{ efek_samping.last_label or
-                                'belum ada' }}{% if efek_samping.last %} <span class="font-mono text-gray-500">({{
-                                    efek_samping.last }})</span>{% endif %}</span></p>
-                        <p>Periode berikutnya: <span class="font-semibold text-indigo-700">{{ efek_samping.next_label }}
-                                <span class="font-mono">({{ efek_samping.next }})</span></span></p>
+                        {% if efek_samping.last %}
+                        <p>Periode terakhir <strong>{{ efek_samping.last_label }}</strong></p>
+                        <p>Periode berikutnya <strong>{{ efek_samping.next_label }}</strong></p>
+                        {% if efek_samping.available_on %}
+                        <p>Periode berikutnya tersedia mulai {{ efek_samping.available_on }} WIB.</p>
+                        {% endif %}
+                        {% elif efek_samping.has_pdf %}
+                        <p>Catat periode terakhir pada PDF sebelum membuat laporan berikutnya.</p>
+                        {% else %}
+                        <p>Pilih semester awal untuk memulai laporan.</p>
+                        {% endif %}
                     </div>
-                    <button type="button" onclick="openEfekSampingModal()"
-                        class="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-semibold text-white bg-indigo-600 rounded-md hover:bg-indigo-700">
-                        <i class="fa-solid fa-file-circle-plus"></i> Generate Laporan Periode Ini
-                    </button>
+                    <div class="flex flex-wrap gap-2">
+                        {% if efek_samping.has_pdf %}
+                        <button type="button" onclick="openEfekPeriodModal()"
+                            class="px-3 py-2 text-xs font-semibold text-indigo-700 bg-indigo-50 rounded-md hover:bg-indigo-100">
+                            {{ 'Koreksi periode terakhir' if efek_samping.last else 'Catat periode terakhir' }}
+                        </button>
+                        {% endif %}
+                        {% if not efek_samping.has_pdf or efek_samping.last %}
+                        <button type="button" onclick="openEfekSampingModal()"
+                            {% if efek_samping.available_on %}disabled{% endif %}
+                            class="px-3 py-2 text-xs font-semibold text-white bg-indigo-600 rounded-md hover:bg-indigo-700 disabled:opacity-50 disabled:cursor-not-allowed">
+                            Generate PDF
+                        </button>
+                        {% endif %}
+                    </div>
                 </div>
             </div>
             {{ pdf_upload_card('4. Data Pendukung Klaim Kosmetik (Claim Substantiation)', 'data_klaim_file',

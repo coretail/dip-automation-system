@@ -1,14 +1,45 @@
-<div id="efekSampingModal" class="fixed inset-0 z-[70] hidden">
+{% macro period_fields(year, half) %}
+<div class="flex flex-wrap gap-3">
+    <label class="text-sm text-gray-700">
+        Tahun
+        <input type="number" name="year" value="{{ year }}" min="1" max="{{ efek_samping.current_year }}"
+            required class="block w-28 rounded-md border-gray-300 text-sm">
+    </label>
+    <label class="text-sm text-gray-700">
+        Semester
+        <select name="half" required class="block rounded-md border-gray-300 text-sm">
+            <option value="1" {% if half == 1 %}selected{% endif %}>Januari–Juni</option>
+            <option value="2" {% if half == 2 %}selected{% endif %}
+                {% if year >= efek_samping.current_year and efek_samping.current_half == 1 %}disabled{% endif %}>Juli–Desember</option>
+        </select>
+    </label>
+</div>
+{% endmacro %}
+
+{% if not efek_samping.available_on and (not efek_samping.has_pdf or efek_samping.last) %}
+<div id="efekSampingModal" class="fixed inset-0 z-[70] hidden overflow-y-auto" role="dialog"
+    aria-modal="true" aria-labelledby="efekSampingTitle">
     <div class="absolute inset-0 bg-black/40" onclick="closeEfekSampingModal()"></div>
     <div class="relative mx-auto mt-16 w-full max-w-2xl bg-white rounded-lg shadow-xl border border-gray-200 p-5">
         <div class="flex items-start justify-between mb-3">
             <div>
-                <h3 class="text-base font-bold text-gray-900">Generate Laporan Monitoring Efek Samping</h3>
-                <p class="text-xs text-gray-500 mt-0.5">Periode: <span class="font-semibold text-indigo-700">{{ efek_samping.next_label }}</span></p>
+                <h3 id="efekSampingTitle" class="text-base font-bold text-gray-900">Generate Laporan Monitoring Efek Samping</h3>
             </div>
             <button type="button" onclick="closeEfekSampingModal()" class="text-gray-400 hover:text-gray-700"><i class="fa-solid fa-xmark"></i></button>
         </div>
-        <form method="post" action="/products/{{ product.id }}/monitoring-efek-samping/generate" class="space-y-4">
+        <form method="post" action="/products/{{ product.id }}/monitoring-efek-samping/generate" class="space-y-4"
+            data-efek-period data-current-year="{{ efek_samping.current_year }}" data-current-half="{{ efek_samping.current_half }}">
+            {% if efek_samping.next_label %}
+            <p class="text-sm text-gray-700">Periode <strong>{{ efek_samping.next_label }}</strong></p>
+            <input type="hidden" name="year" value="{{ efek_samping.next_year }}">
+            <input type="hidden" name="half" value="{{ efek_samping.next_half }}">
+            {% else %}
+            {{ period_fields(efek_samping.current_year, efek_samping.current_half) }}
+            {% endif %}
+            <p data-efek-current-warning role="status" class="text-sm text-amber-800 bg-amber-50 rounded-md p-2
+                {% if efek_samping.next_label and (efek_samping.next_year != efek_samping.current_year or efek_samping.next_half != efek_samping.current_half) %}hidden{% endif %}">
+                Semester belum selesai. Data laporan bisa belum lengkap.
+            </p>
             <label class="flex items-center gap-2 text-sm text-gray-800">
                 <input type="checkbox" name="ada_kasus" id="efekAdaKasus" value="1" class="rounded border-gray-300 text-indigo-600" onchange="toggleEfekKasusForm(this.checked)">
                 Ada kasus efek samping di periode ini
@@ -30,3 +61,26 @@
         </form>
     </div>
 </div>
+{% endif %}
+
+{% if efek_samping.has_pdf %}
+<div id="efekPeriodModal" class="fixed inset-0 z-[70] hidden overflow-y-auto" role="dialog"
+    aria-modal="true" aria-labelledby="efekPeriodTitle">
+    <div class="absolute inset-0 bg-black/40" onclick="closeEfekPeriodModal()"></div>
+    <div class="relative mx-auto mt-16 w-full max-w-md bg-white rounded-lg shadow-xl border border-gray-200 p-5">
+        <h3 id="efekPeriodTitle" class="text-base font-bold text-gray-900">
+            {{ 'Koreksi periode terakhir' if efek_samping.last else 'Catat periode terakhir' }}
+        </h3>
+        <p class="my-3 text-sm text-gray-600">Tentukan periode terakhir untuk PDF ini. Perubahan hanya berlaku untuk catatan periode.</p>
+        <form method="post" action="/products/{{ product.id }}/monitoring-efek-samping/record-last-period" class="space-y-4"
+            data-efek-period data-current-year="{{ efek_samping.current_year }}" data-current-half="{{ efek_samping.current_half }}">
+            <input type="hidden" name="pdf_url" value="{{ product.monitoring_efek_samping_file_url }}">
+            {{ period_fields(efek_samping.record_year, efek_samping.record_half) }}
+            <div class="flex justify-end gap-2">
+                <button type="button" onclick="closeEfekPeriodModal()" class="px-3 py-2 text-xs font-semibold bg-gray-100 rounded-md">Batal</button>
+                <button type="submit" class="px-4 py-2 text-xs font-semibold text-white bg-indigo-600 rounded-md">Simpan periode</button>
+            </div>
+        </form>
+    </div>
+</div>
+{% endif %}

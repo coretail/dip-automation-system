@@ -11,6 +11,47 @@ function closeEfekSampingModal() {
     document.getElementById('efekSampingModal').classList.add('hidden');
 }
 
+function openEfekPeriodModal() {
+    const modal = document.getElementById('efekPeriodModal');
+    modal.classList.remove('hidden');
+    modal.querySelector('[name="year"]').focus();
+}
+
+function closeEfekPeriodModal() {
+    document.getElementById('efekPeriodModal').classList.add('hidden');
+}
+
+document.querySelectorAll('[data-efek-period]').forEach(form => {
+    const year = form.elements.year;
+    const half = form.elements.half;
+    const currentYear = Number(form.dataset.currentYear);
+    const currentHalf = Number(form.dataset.currentHalf);
+    const warning = form.querySelector('[data-efek-current-warning]');
+
+    function updatePeriod() {
+        const selectedYear = Number(year.value);
+        if (half instanceof HTMLSelectElement) {
+            half.options[1].disabled = selectedYear >= currentYear && currentHalf === 1;
+            if (half.selectedOptions[0]?.disabled) half.value = '1';
+        }
+        if (warning) {
+            const isCurrent = selectedYear === currentYear && Number(half.value) === currentHalf;
+            warning.classList.toggle('hidden', !isCurrent);
+        }
+    }
+
+    year.addEventListener('input', updatePeriod);
+    half.addEventListener('change', updatePeriod);
+    updatePeriod();
+});
+
+const efekPeriodUrl = new URL(window.location.href);
+if (efekPeriodUrl.searchParams.get('record_efek_period') === '1' && document.getElementById('efekPeriodModal')) {
+    openEfekPeriodModal();
+    efekPeriodUrl.searchParams.delete('record_efek_period');
+    history.replaceState(history.state, '', efekPeriodUrl);
+}
+
 function toggleEfekKasusForm(show) {
     const form = document.getElementById('efekKasusForm');
     if (!form) return;
