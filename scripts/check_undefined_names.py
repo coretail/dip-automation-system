@@ -22,6 +22,7 @@ Exit code 0 = bersih, 1 = ada temuan, 2 = pyflakes belum terpasang.
 """
 from __future__ import annotations
 
+import os
 import subprocess
 import sys
 from pathlib import Path
@@ -35,7 +36,8 @@ def main(argv: list[str]) -> int:
     try:
         proc = subprocess.run(
             [sys.executable, "-m", "pyflakes", *targets],
-            capture_output=True, text=True, cwd=ROOT,
+            capture_output=True, encoding="utf-8", cwd=ROOT,
+            env=os.environ | {"PYTHONIOENCODING": "utf-8"},
         )
     except OSError as exc:
         print(f"[ABORT] gagal menjalankan pyflakes: {exc}", file=sys.stderr)

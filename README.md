@@ -232,6 +232,17 @@ Launcher membaca `.env.staging` sebagai sumber tunggal, memvalidasi sebelum impo
 
 Mode staging diaktifkan dengan `DIP_APP_ENV=staging` + file `.env.staging` (contoh: `.env.staging.example`), diluncurkan lewat `python scripts/run_staging_8017.py` (melayani di `127.0.0.1:8017`). Dua guard fail-closed (`app/staging_guard.py`, `app/staging_preflight.py`) menolak startup bila `SUPABASE_URL` tidak menunjuk project staging yang eksak — sehingga staging mustahil salah-sasaran ke database produksi. Bedanya dengan produksi: `.env` produksi bukan sumber konfigurasi (hanya env proses + `.env.staging`), dotenv tidak dipanggil, dan **`SUPABASE_KEY` wajib** diisi.
 
+#### Render staging dan benchmark Python
+
+Untuk layanan `dip-automation-system-staging`, gunakan start command `python scripts/run_render_staging.py` dari root repo dan health check `/health`. Atur deployment manual, compute setara produksi, satu instance, `PYTHON_VERSION=3.11.18` untuk baseline, dan environment khusus staging dengan `DIP_APP_ENV=staging`, `STORAGE_BACKEND=dual`, serta `R2_BUCKET_SUFFIX=-stg`. Launcher membaca konfigurasi dari environment layanan dan bind satu worker ke `0.0.0.0:$PORT`. Log `STAGING PREFLIGHT PASS` mencatat versi Python. Log `STAGING SERVER READY` mencatat durasi proses sampai listener siap dan peak RSS dalam KiB.
+
+`Server-Timing: app;dur=…` mengukur waktu sampai header respons dikirim. Log `request_timing` mencatat durasi sampai handler ASGI selesai dan memakai pola route. Untuk membandingkan runtime, pakai fixture Bab I, resource, worker, dan konfigurasi yang sama.
+
+- `python scripts/benchmark_python_upgrade.py import` mengukur import dalam 20 proses baru dengan konfigurasi dummy dan jaringan diblokir.
+- `python scripts/benchmark_python_upgrade.py local --product-id <UUID>` menambahkan 20 restart melalui launcher staging lokal serta sampel PDF pertama dan PDF berikutnya pada tiap restart. Pasang `psutil` di interpreter benchmark untuk mengambil RSS saat `/health` siap. Kosongkan port `8017` sebelum run.
+- Untuk PDF, sediakan cookie `access_token` akun staging berizin lewat `DIP_BENCHMARK_ACCESS_TOKEN` di environment proses benchmark. Gunakan UUID produk fixture staging yang tetap selama perbandingan.
+- Setelah setiap restart Render, jalankan `python scripts/benchmark_python_upgrade.py render --product-id <UUID> --startup-ms <MS> --peak-rss-kib <KIB>` dari shell layanan staging, dengan angka dari log instance baru. Jalankan sebelum ada permintaan PDF lain dan simpan masing-masing keluaran JSON ke laporan terpisah. Tambahkan `--warm 20` pada restart kelima. Gabungkan hasil dengan `python scripts/benchmark_python_upgrade.py combine-render run1.json run2.json run3.json run4.json run5.json`. Laporan menyajikan median, minimum, dan maksimum, serta p95 untuk seri dengan minimal 20 sampel.
+
 ### 5. Skema Database Awal
 
 Skema produksi tidak dikelola otomatis. Jalankan file SQL di folder `migration/` secara manual melalui Supabase SQL Editor, berurutan:
@@ -313,7 +324,7 @@ dip-automation-system/
 │   │   └── images/             # logo_erfi, logo_heka, kop_erfi, kop_heka, apt, favicon
 │   └── templates/              # 18 halaman extend base.html + template PDF/partial tersendiri
 ├── migration/                  # Toolkit migrasi data (SQL skema di-commit; skrip & data tidak)
-├── tests/                      # 30 skrip pure-local di CI (28 test_*.py + 2 verify_*.py), ditambah E2E staging dan verifikasi DB live
+├── tests/                      # 31 skrip pure-local di CI (29 test_*.py + 2 verify_*.py), ditambah E2E staging dan verifikasi DB live
 ├── scripts/                    # Launcher staging (run_staging_8017.py) & util pendukung
 ├── tools/                      # Util pemeriksaan (kontras tema)
 ├── requirements.txt            # 15 dependensi, semua dipin exact
@@ -321,7 +332,7 @@ dip-automation-system/
 └── panduan_dip_automation_system.md  # Panduan operasional & teknis lengkap
 ```
 
-Skrip pure-local yang terdaftar di CI: `test_storage_r2.py`, `test_security_guards.py`, `test_auth_matrix.py`, `test_audit_regressions.py`, `test_dip_public.py`, `test_log_activity_normalize.py`, `test_env_guard.py`, `test_raw_materials.py`, `test_profile_and_display_name.py`, `test_notes_author_resolution.py`, `test_greeting_cache_guard.py`, `test_tenant_guards.py`, `test_bab2_qc_mengetahui.py`, `test_access_log_redaction.py`, `test_auth_profile_fail_closed.py`, `test_csrf_guard.py`, `test_journal_links.py`, `test_pagination_and_ed.py`, `test_greeting_budget.py`, `test_mailer.py`, `test_invite_admin.py`, `test_invite_activation.py`, `test_invite_rate_limit.py`, `test_invite_login_message.py`, `test_batch_coding_pdf.py`, `test_invite_ui.py`, `test_flash_cookie.py`, `test_bab3_documents.py`, `verify_po_analytics_detail.py`, dan `verify_product_attachments.py`. Test baru harus ditambahkan ke whitelist `!/tests/nama.py` karena `/tests/*` di-ignore. Skrip `e2e_*.py` memerlukan staging; `verify_audit_db_state.py` memeriksa database dan tetap di luar CI.
+Skrip pure-local yang terdaftar di CI: `test_storage_r2.py`, `test_security_guards.py`, `test_auth_matrix.py`, `test_audit_regressions.py`, `test_dip_public.py`, `test_log_activity_normalize.py`, `test_env_guard.py`, `test_raw_materials.py`, `test_profile_and_display_name.py`, `test_notes_author_resolution.py`, `test_greeting_cache_guard.py`, `test_tenant_guards.py`, `test_bab2_qc_mengetahui.py`, `test_access_log_redaction.py`, `test_auth_profile_fail_closed.py`, `test_csrf_guard.py`, `test_journal_links.py`, `test_pagination_and_ed.py`, `test_greeting_budget.py`, `test_mailer.py`, `test_invite_admin.py`, `test_invite_activation.py`, `test_invite_rate_limit.py`, `test_invite_login_message.py`, `test_batch_coding_pdf.py`, `test_invite_ui.py`, `test_flash_cookie.py`, `test_bab3_documents.py`, `test_python_upgrade_prep.py`, `verify_po_analytics_detail.py`, dan `verify_product_attachments.py`. Test baru harus ditambahkan ke whitelist `!/tests/nama.py` karena `/tests/*` di-ignore. Skrip `e2e_*.py` memerlukan staging; `verify_audit_db_state.py` memeriksa database dan tetap di luar CI.
 
 > **Arsitektur.** `main.py` menangani routing inti dan menjadi pemanggil semua `register_*_routes`. Fitur yang cukup besar dipisah menjadi modul router terpisah dengan fungsi `register_*_routes(app, ...)`, sehingga `main.py` tidak terus membesar tanpa batas. Semua dependensi antar modul di-*inject* lewat parameter fungsi tersebut, sehingga tidak ada modul yang perlu meng-import `main.py` (circular import). Batas keamanan sengaja terlihat di struktur berkas: `dip_documents.py` berisi generator DIP yang **butuh login**, sedangkan `dip_public.py` berisi portal `/dip/{slug}` yang **tanpa login**.
 
