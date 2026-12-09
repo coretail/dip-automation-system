@@ -235,7 +235,7 @@ def build_efek(tables=None, fail_tables=None, fail_calls=None, template_env=None
         get_company_info=lambda p: {"name": p},
         format_date_id=lambda d: "01-01-2026",
         log_activity=lambda *a, **k: logs.append((a, k)),
-        pdf_link_callback=lambda _: None,
+        pdf_link_callback=lambda uri, _relative: uri,
     )
     efek_samping.supabase = w
     return app, w, logs
