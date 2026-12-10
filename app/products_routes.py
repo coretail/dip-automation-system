@@ -21,7 +21,6 @@ from app.efek_samping import (
     publish_efek_samping_pdf,
     upload_efek_samping_pdf,
 )
-from app.excel_generator import XLSX_MIME, build_formula_workbook
 from app import object_store
 from app.file_validation import MAX_PDF_SIZE, validate_pdf_bytes
 from app.flash_cookie import clean_visible_text, delete_flash_cookie, get_flash_cookie, set_flash_cookie
@@ -30,7 +29,6 @@ from app.product_attachments_routes import LAMPIRAN_CATEGORIES
 from app.security import assert_same_tenant
 from app.variant_components import prepare_line_preview
 from app.zip_utils import build_content_disposition, safe_doc_name
-from xhtml2pdf import pisa
 
 WIB = ZoneInfo("Asia/Jakarta")
 
@@ -826,6 +824,8 @@ def register_products_routes(
         Menghasilkan workbook 3 sheet ("Formula Nama Dagang", "Formula INCI Murni",
         "Text Design") dengan styling profesional -- lihat app/excel_generator.py.
         """
+        from app.excel_generator import XLSX_MIME, build_formula_workbook
+
         data = await _gather_qualquant_data(product_id)
 
         content = build_formula_workbook(
@@ -985,6 +985,8 @@ def register_products_routes(
 
     @app.get("/products/{product_id}/finished-spec/download")
     async def download_finished_spec(product_id: str, current_user: dict = Depends(get_current_user)):
+        from xhtml2pdf import pisa
+
         try:
             product_res = supabase.table("products").select("nama_produk, perusahaan").eq("id", product_id).eq("is_deleted", False).single().execute()
         except Exception as e:

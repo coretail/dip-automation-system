@@ -104,7 +104,6 @@ from app import object_store
 from app.staging_guard import assert_allowed_target as _assert_allowed_target
 
 _assert_allowed_target("startup")
-from app.excel_generator import XLSX_MIME, build_formula_workbook
 from app.efek_samping import _efek_samping_meta, register_efek_samping_routes
 from decimal import Decimal, ROUND_HALF_UP
 from datetime import datetime, date, timedelta
@@ -121,7 +120,6 @@ import uuid
 import httpx
 import unicodedata
 import logging
-from xhtml2pdf import pisa
 from slowapi import Limiter
 from slowapi.errors import RateLimitExceeded
 from typing import Optional
