@@ -42,13 +42,12 @@ def main() -> int:
         return 1
 
     base_url = os.getenv("STAGING_BASE_URL", "http://127.0.0.1:8017")
-    disposable_username = "e2e-notes-display"
-    disposable_email = "e2e-notes-display@example.invalid"
-    disposable_password = "Notes-display-e2e-6"
+    run_id = uuid.uuid4().hex[:12]
+    disposable_username = f"e2e-notes-display-{run_id}"
+    disposable_email = f"{disposable_username}@example.invalid"
+    disposable_password = uuid.uuid4().hex
     display_name = "Notes Display QA"
-    marker_base = "e2e-notes-display-name"
-    # Marker unik per run: sisa note dari run gagal sebelumnya tidak ikut cocok.
-    marker = f"{marker_base}-{uuid.uuid4().hex[:8]}"
+    marker = f"e2e-notes-display-name-{run_id}"
     created = False
 
     with sync_playwright() as playwright:
@@ -57,11 +56,12 @@ def main() -> int:
         try:
             login(page, base_url, email, password)
             page.goto(base_url + "/admin/users")
-            page.locator('input[name="email"]').fill(disposable_email)
-            page.locator('input[name="username"]').fill(disposable_username)
-            page.locator('input[name="password"]').fill(disposable_password)
-            page.locator('form[action="/admin/users/create"] button[type="submit"]').click()
-            page.wait_for_url(lambda url: "/admin/users" in url)
+            create_form = page.locator('form[action="/admin/users/create"]')
+            create_form.locator('input[name="email"]').fill(disposable_email)
+            create_form.locator('input[name="username"]').fill(disposable_username)
+            create_form.locator('input[name="password"]').fill(disposable_password)
+            create_form.locator('button[type="submit"]').click()
+            page.wait_for_url(lambda url: "status=create_success" in url)
             created = True
 
             logout(page, base_url)
@@ -75,7 +75,8 @@ def main() -> int:
             login(page, base_url, email, password)
             page.goto(base_url + "/notes")
             users = page.evaluate(
-                """async () => (await fetch('/api/notes/users?q=e2e-notes-display')).json()"""
+                """async username => (await fetch('/api/notes/users?q=' + encodeURIComponent(username))).json()""",
+                disposable_username,
             )
             target = next(
                 (item for item in users["items"] if item["full_name"] == disposable_username),
@@ -104,10 +105,10 @@ def main() -> int:
                 try:
                     logout(page, base_url)
                     login(page, base_url, email, password)
-                    # Hapus note e2e (run ini dan sisa run gagal) sebelum user dihapus.
+                    # Hapus note milik run ini sebelum user dihapus.
                     page.goto(base_url + "/notes")
                     for _ in range(20):
-                        leftover = page.locator("article", has_text=marker_base)
+                        leftover = page.locator("article", has_text=marker)
                         if leftover.count() == 0:
                             break
                         leftover.first.locator('form[action$="/delete"]').evaluate("form => form.submit()")
