@@ -14,12 +14,29 @@ CONFIG_CODE = (
     "print(sysconfig.get_config_var('CONFIG_ARGS'));"
     "print(sysconfig.get_config_var('PY_CFLAGS'))"
 )
-PREFLIGHT_CODE = (
-    "import os,platform,sys;sys.path.insert(0,'.');"
-    "from app.staging_preflight import validate_effective_env;"
-    "validate_effective_env(os.environ,caller='render-staging');"
-    "print(f'STAGING PREFLIGHT PASS python={platform.python_version()}',flush=True)"
-)
+PREFLIGHT_CODE = """
+import os
+import platform
+import sys
+from pathlib import Path
+
+sys.path.insert(0, str(Path.cwd()))
+from app.staging_preflight import validate_effective_env
+
+validate_effective_env(os.environ, caller="render-staging")
+if os.environ["R2_BUCKET_SUFFIX"] != "-stg":
+    raise RuntimeError("[render-staging] R2_BUCKET_SUFFIX harus -stg.")
+if os.environ["STORAGE_BACKEND"] not in {"supabase", "dual", "r2"}:
+    raise RuntimeError("[render-staging] STORAGE_BACKEND tidak valid.")
+if Path(".env.staging").exists():
+    raise RuntimeError("[render-staging] Gunakan konfigurasi dari environment Render.")
+port = int(os.environ.get("PORT", ""))
+if not 1 <= port <= 65535:
+    raise RuntimeError("[render-staging] PORT di luar rentang.")
+import uvicorn
+
+print(f"STAGING PREFLIGHT PASS python={platform.python_version()}", flush=True)
+"""
 
 
 def _child_cpu_seconds() -> float:
