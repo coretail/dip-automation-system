@@ -1060,6 +1060,72 @@ def test_dip_stream_bab_preserves_utf8_filename_on_disposition_toggle():
     assert "filename*=UTF-8''BAB%20I%20Dok%20Administrasi%20Serum%20%C3%B6zel.pdf" in cd_attach
 
 
+def test_public_bab2_bab3_bab4_download_and_bab2_zip_routes():
+    app, _limiter = _build_rate_limit()
+    # The public helper registers every route; exercise each generator-backed path.
+    routes = {route.path for route in app.routes}
+    for path in (
+        "/dip/{slug_id}/bab2/download",
+        "/dip/{slug_id}/bab3/download",
+        "/dip/{slug_id}/bab4/download",
+        "/dip/{slug_id}/bab2/zip",
+    ):
+        assert path in routes, f"route publik belum terdaftar: {path}"
+
+    # Register a separate app with successful generators for Bab II-IV as well.
+    app = FastAPI()
+    limiter = Limiter(key_func=lambda request: "192.0.2.1")
+    limiter._storage.reset()
+    register_dip_public_routes(
+        app=app, templates=FakeTemplates(), supabase=FakeSupabase(include_revoked_at=True),
+        get_company_info=lambda perusahaan: {"name": perusahaan},
+        extract_id_from_slug=_extract_slug_uuid, client_ip=_client_ip,
+        apply_company_specific_docs=lambda rm, perusahaan: rm,
+        parse_storage_url=lambda url: (None, None),
+        bab_generators={"2": _fake_pdf, "3": _fake_pdf, "4": _fake_pdf},
+        download_bab2_zip=_fake_zip, limiter=limiter,
+    )
+    client = TestClient(app, raise_server_exceptions=False)
+    for bab in ("2", "3", "4"):
+        response = client.get(f"/dip/produk-{PID}/bab{bab}/download?access={PRODUCT_TOKEN}")
+        assert response.status_code == 200
+        assert response.content.startswith(b"%PDF")
+    response = client.get(f"/dip/produk-{PID}/bab2/zip?access={PRODUCT_TOKEN}")
+    assert response.status_code == 200
+    assert response.content.startswith(b"PK")
+
+
+def test_public_document_routes_return_500_on_delayed_import_failure():
+    async def _failed_pdf(*_args):
+        raise ImportError("simulated delayed pypdf import failure")
+
+    async def _failed_zip(*_args):
+        raise ImportError("simulated delayed pypdf import failure")
+
+    app = FastAPI()
+    limiter = Limiter(key_func=lambda request: "192.0.2.1")
+    limiter._storage.reset()
+    register_dip_public_routes(
+        app=app, templates=FakeTemplates(), supabase=FakeSupabase(include_revoked_at=True),
+        get_company_info=lambda perusahaan: {"name": perusahaan},
+        extract_id_from_slug=_extract_slug_uuid, client_ip=_client_ip,
+        apply_company_specific_docs=lambda rm, perusahaan: rm,
+        parse_storage_url=lambda url: (None, None),
+        bab_generators={"2": _failed_pdf, "3": _failed_pdf, "4": _failed_pdf},
+        download_bab2_zip=_failed_zip, limiter=limiter,
+    )
+    client = TestClient(app, raise_server_exceptions=False)
+    paths = [f"/dip/produk-{PID}/bab{bab}/download?access={PRODUCT_TOKEN}" for bab in (2, 3, 4)]
+    paths.append(f"/dip/produk-{PID}/bab2/zip?access={PRODUCT_TOKEN}")
+    for path in paths:
+        response = client.get(path)
+        assert response.status_code == 500, f"{path} returned {response.status_code}"
+        assert response.json() == {
+            "detail": "Dokumen sedang tidak dapat diproses. Silakan coba beberapa saat lagi."
+        }
+        assert not response.content.startswith((b"%PDF", b"PK")), "error must not masquerade as document success"
+
+
 ALL_TESTS = [
     test_exception_fail_closed_404,
     test_exception_fail_closed_direct,
@@ -1107,6 +1173,8 @@ ALL_TESTS = [
     test_journal_link_passthrough_valid,
     test_journal_link_invalid_becomes_none_no_raise,
     test_dip_stream_bab_preserves_utf8_filename_on_disposition_toggle,
+    test_public_bab2_bab3_bab4_download_and_bab2_zip_routes,
+    test_public_document_routes_return_500_on_delayed_import_failure,
 ]
 
 

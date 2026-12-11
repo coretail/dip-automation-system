@@ -215,6 +215,7 @@ scripts_tmp_list_projects.py
 !/tests/test_flash_cookie.py
 !/tests/test_bab3_documents.py
 !/tests/test_lazy_imports_pdf.py
+!/tests/test_lazy_import_warmup.py
 !/tests/test_python_upgrade_prep.py
 
 # Local documentation and notes
