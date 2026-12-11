@@ -3,6 +3,7 @@
 import threading
 import time
 import builtins
+import asyncio
 import unittest
 import sys
 from pathlib import Path
@@ -42,10 +43,40 @@ class LazyImportWarmupTests(unittest.TestCase):
                 raise ImportError("simulated delayed import failure")
             return original_import(name, *args, **kwargs)
 
-        with patch("builtins.__import__", reject_openpyxl):
-            worker = lazy_import_warmup.start_document_import_warmup()
-            worker.join(1)
-            self.assertFalse(worker.is_alive())
+        with self.assertLogs(lazy_import_warmup.logger, level="ERROR") as logs:
+            with patch("builtins.__import__", reject_openpyxl):
+                worker = lazy_import_warmup.start_document_import_warmup()
+                worker.join(1)
+                self.assertFalse(worker.is_alive())
+        self.assertIn("Optional document-library warm-up failed", logs.output[0])
+
+    def test_warmup_success_loads_all_libraries(self):
+        worker = lazy_import_warmup.start_document_import_warmup()
+        worker.join(10)
+        self.assertFalse(worker.is_alive())
+        self.assertIn("openpyxl", sys.modules)
+        self.assertIn("pypdf", sys.modules)
+        self.assertIn("xhtml2pdf", sys.modules)
+        # Import profiling shows xhtml2pdf pulls its pyHanko signing stack too.
+        self.assertIn("pyhanko", sys.modules)
+
+    def test_thread_start_failure_is_logged_and_contained(self):
+        with self.assertLogs(lazy_import_warmup.logger, level="ERROR") as logs:
+            with patch.object(threading.Thread, "start", side_effect=RuntimeError("no thread")):
+                worker = lazy_import_warmup.start_document_import_warmup()
+        self.assertIn("Could not start optional document-library warm-up", logs.output[0])
+        self.assertFalse(worker.is_alive())
+
+    def test_application_startup_hook_starts_warmup(self):
+        from app import env_guard
+
+        env_guard.find_dotenv_files = lambda: []
+        from app.main import app
+
+        hook = next(fn for fn in app.router.on_startup if fn.__name__ == "_on_startup_quiet_access_log")
+        with patch("app.lazy_import_warmup.start_document_import_warmup") as start:
+            asyncio.run(hook())
+        start.assert_called_once_with()
 
 
 if __name__ == "__main__":

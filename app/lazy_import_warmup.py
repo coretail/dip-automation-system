@@ -10,6 +10,7 @@ def _warm_document_imports() -> None:
     try:
         import openpyxl  # noqa: F401
         import pypdf  # noqa: F401
+        # This also preloads the pyHanko/signing stack seen in first-PDF importtime.
         from xhtml2pdf import pisa  # noqa: F401
     except Exception:
         logger.exception("Optional document-library warm-up failed")
@@ -22,5 +23,8 @@ def start_document_import_warmup() -> Thread:
         name="document-import-warmup",
         daemon=True,
     )
-    worker.start()
+    try:
+        worker.start()
+    except Exception:
+        logger.exception("Could not start optional document-library warm-up")
     return worker
