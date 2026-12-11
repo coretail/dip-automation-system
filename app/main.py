@@ -568,6 +568,9 @@ _install_quiet_access_log()
 async def _on_startup_quiet_access_log():
     # Uvicorn kadang configure logging setelah app di-import; pasang ulang di startup.
     _install_quiet_access_log()
+    from app.lazy_import_warmup import start_document_import_warmup
+
+    start_document_import_warmup()
 
 @app.exception_handler(RateLimitExceeded)
 async def rate_limit_handler(request: Request, exc: RateLimitExceeded):
