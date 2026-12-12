@@ -334,6 +334,7 @@ def register_dip_public_routes(
 
                 candidate_files = [
                     {"label": "Spesifikasi Bahan Baku", "url": rm.get("spec_sheet_file_url"), "icon": "fa-file-lines"},
+                    {"label": "Catatan Pemeriksaan Bahan Baku", "url": batch.get("qc_report_file_url") if batch else None, "icon": "fa-file-circle-check"},
                     {"label": "CoA (Certificate of Analysis)", "url": batch.get("coa_file_url") if batch else None, "icon": "fa-file-circle-check"},
                     {"label": "Sertifikat Halal", "url": batch.get("halal_batch_file_url") if batch else None, "icon": "fa-file-shield"},
                     {"label": "MSDS (Material Safety Data Sheet)", "url": rm.get("msds_file_url"), "icon": "fa-file-circle-exclamation"},
@@ -341,10 +342,13 @@ def register_dip_public_routes(
                 files = []
                 for f in candidate_files:
                     if f["url"]:
+                        signed_url = _storage_signed_url(f["url"])
+                        if not signed_url:
+                            continue
                         files.append({
                             "label": f["label"],
                             "icon": f["icon"],
-                            "url": _storage_signed_url(f["url"])
+                            "url": signed_url
                         })
                 # Link jurnal = URL eksternal (jangan lewat _storage_signed_url).
                 journal = bab2_journal_link(rm)
