@@ -9,9 +9,23 @@ concurrency:
   group: fast-ci-${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
 jobs:
-  quality:
-    runs-on: ubuntu-latest
+  compatibility:
+    name: Python ${{ matrix.python-version }} (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
     timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-latest
+            python-version: '3.11.18'
+          - os: ubuntu-latest
+            python-version: '3.15.3'
+          - os: windows-latest
+            python-version: '3.15.3'
+    defaults:
+      run:
+        shell: bash
     env:
       SUPABASE_URL: https://ci.invalid.supabase.co
       SUPABASE_KEY: ci-dummy-anon-key
@@ -23,7 +37,7 @@ jobs:
           fetch-depth: 0
       - uses: actions/setup-python@v7
         with:
-          python-version: '3.11.18'
+          python-version: ${{ matrix.python-version }}
           cache: pip
           cache-dependency-path: |
             requirements.txt
@@ -32,18 +46,25 @@ jobs:
         with:
           node-version: '24'
       - name: Install runtime and CI tools
-        run: python -m pip install -r requirements.txt -r requirements-ci.txt
+        run: |
+          python -m pip install --only-binary=:all: -r requirements.txt -r requirements-ci.txt
+          python -m pip check
       - name: Static checks
         run: |
           python scripts/check_undefined_names.py
           python scripts/check_static_rules.py
           python scripts/check_tests_registered.py
+      - name: Verify Windows text encoding
+        if: runner.os == 'Windows'
+        run: |
+          python -c "import sys; assert sys.flags.utf8_mode == 1"
+          python -X utf8=0 scripts/check_static_rules.py
       - name: Compile and isolated app import
         run: |
           python -m compileall -q app scripts
           python - <<'PY'
           import os, socket
-          os.environ.update(SUPABASE_URL='https://ci.invalid.supabase.co', SUPABASE_SERVICE_ROLE_KEY='ci-dummy-service-role-key', SUPABASE_KEY='ci-dummy-anon-key', STORAGE_BACKEND='supabase', DIP_APP_ENV='')
+          assert 'DIP_APP_ENV' not in os.environ
           def blocked(*args, **kwargs): raise AssertionError('external client/network creation on import')
           import supabase, boto3, dotenv
           dotenv.load_dotenv = lambda *args, **kwargs: False
@@ -94,9 +115,11 @@ jobs:
           python tests/test_lazy_imports_pdf.py
           python tests/test_lazy_import_warmup.py
       - name: Dependency audit (report-only baseline)
+        if: runner.os == 'Linux' && matrix.python-version == '3.15.3'
         continue-on-error: true
         run: pip-audit -r requirements.txt
       - name: Secret scan (report-only baseline)
+        if: runner.os == 'Linux' && matrix.python-version == '3.15.3'
         continue-on-error: true
         uses: gitleaks/gitleaks-action@v3
         env:
@@ -104,4 +127,11 @@ jobs:
       - name: Summary
         if: always()
         run: >-
-           printf '## Fast CI\n\n- Commit: %s\n- Python: 3.11.18\n- Audit/scanner steps are report-only during baseline rollout.\n' "$GITHUB_SHA" >> "$GITHUB_STEP_SUMMARY"
+           printf '## Fast CI\n\n- Commit: %s\n- Python: %s\n- Runner: %s\n- Audit/scanner steps are report-only during baseline rollout.\n' "$GITHUB_SHA" '${{ matrix.python-version }}' '${{ matrix.os }}' >> "$GITHUB_STEP_SUMMARY"
+  quality:
+    runs-on: ubuntu-latest
+    needs: compatibility
+    if: always()
+    steps:
+      - name: Require successful compatibility matrix
+        run: test '${{ needs.compatibility.result }}' = success
