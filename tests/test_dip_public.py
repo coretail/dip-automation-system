@@ -19,6 +19,7 @@ import sys
 import uuid
 from pathlib import Path
 from types import SimpleNamespace
+from urllib.parse import quote_plus
 from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -42,6 +43,7 @@ if hasattr(sys.stdout, "reconfigure"):
 from fastapi import FastAPI, HTTPException  # noqa: E402
 from fastapi.responses import HTMLResponse, JSONResponse, Response  # noqa: E402
 from fastapi.testclient import TestClient  # noqa: E402
+from jinja2 import Environment, FileSystemLoader  # noqa: E402
 from slowapi import Limiter  # noqa: E402
 from slowapi.errors import RateLimitExceeded  # noqa: E402
 
@@ -1043,7 +1045,10 @@ class _HubSupabase(FakeSupabase):
         return _FakeBuilder()
 
 
-def _build_qc_hub(batch):
+def _build_qc_hub(batch, valid_urls=None):
+    parser_urls = valid_urls if valid_urls is not None else {
+        "https://storage.example/catatan/qc.pdf": ("bahan-baku", "catatan/qc.pdf")
+    }
     app = FastAPI()
     limiter = Limiter(key_func=lambda request: "192.0.2.1")
     limiter._storage.reset()
@@ -1055,7 +1060,7 @@ def _build_qc_hub(batch):
         extract_id_from_slug=lambda slug: PID if PID in slug else None,
         client_ip=lambda request: "127.0.0.1",
         apply_company_specific_docs=lambda rm, perusahaan: rm,
-        parse_storage_url=lambda url: ("bahan-baku", "catatan/qc.pdf") if url == "https://storage.example/catatan/qc.pdf" else (None, None),
+        parse_storage_url=lambda url: parser_urls.get(url, (None, None)),
         bab_generators={},
         download_bab2_zip=None,
         limiter=limiter,
@@ -1083,6 +1088,68 @@ def test_qc_report_without_url_is_not_displayed():
     assert response.status_code == 200
     assert "Catatan Pemeriksaan Bahan Baku" not in response.text
     assert "Bahan QC Tunggal" not in response.text, "bahan tanpa file lain atau jurnal seharusnya tersembunyi"
+
+
+def test_qc_signing_failure_skips_file_and_preserves_other_signed_files():
+    qc_storage_url = "https://storage.example/catatan/qc-invalid.pdf"
+    coa_storage_url = "https://storage.example/coa/valid.pdf"
+    signed_coa_url = "https://signed.example/coa/valid.pdf?token=short-lived"
+
+    # Jika hanya Catatan Pemeriksaan yang gagal diparse, bahan dan file harus hilang.
+    qc_only_response = _build_qc_hub(
+        {"qc_report_file_url": qc_storage_url}, valid_urls={}
+    ).get(f"/dip/produk-{PID}?access={PRODUCT_TOKEN}")
+    assert qc_only_response.status_code == 200
+    assert "Bahan QC Tunggal" not in qc_only_response.text
+    assert "Catatan Pemeriksaan Bahan Baku" not in qc_only_response.text
+    assert "None" not in qc_only_response.text
+    assert qc_storage_url not in qc_only_response.text
+
+    # CoA yang lolos signing tetap ditampilkan ketika Catatan Pemeriksaan gagal diparse.
+    client = _build_qc_hub(
+        {"qc_report_file_url": qc_storage_url, "coa_file_url": coa_storage_url},
+        valid_urls={coa_storage_url: ("bahan-baku", "coa/valid.pdf")},
+    )
+    with mock.patch("app.dip_public.object_store.signed_url", return_value=signed_coa_url) as sign:
+        response = client.get(f"/dip/produk-{PID}?access={PRODUCT_TOKEN}")
+    assert response.status_code == 200
+    assert "Bahan QC Tunggal" in response.text
+    assert "Catatan Pemeriksaan Bahan Baku" not in response.text
+    assert "CoA (Certificate of Analysis)" in response.text
+    assert signed_coa_url in response.text
+    assert qc_storage_url not in response.text and coa_storage_url not in response.text
+    assert "None" not in response.text
+    sign.assert_called_once_with("bahan-baku", "coa/valid.pdf", 3600, client=mock.ANY)
+
+
+def test_qc_and_coa_files_render_in_original_public_hub_template():
+    environment = Environment(loader=FileSystemLoader(str(ROOT / "app" / "templates")), autoescape=True)
+    environment.filters["slugify"] = lambda value: str(value).lower().replace(" ", "-")
+    environment.filters["urlencode"] = quote_plus
+    template = environment.get_template("dip_public_hub.html")
+    signed_qc_url = "https://signed.example/qc.pdf?token=qc"
+    signed_coa_url = "https://signed.example/coa.pdf?token=coa"
+    rendered = template.render(
+        product={"id": PID, "nama_produk": "Produk Uji", "sediaan": "Krim", "netto": "20 g", "kemasan": "Tube"},
+        company={"nama": "PT Erfi", "logo": "/static/logo.png"},
+        bab2_materials=[{
+            "nama": "Bahan QC Tunggal",
+            "kode": "QC-01",
+            "files": [
+                {"label": "Catatan Pemeriksaan Bahan Baku", "icon": "fa-clipboard-check", "url": signed_qc_url},
+                {"label": "CoA (Certificate of Analysis)", "icon": "fa-file-circle-check", "url": signed_coa_url},
+            ],
+            "journal_link": None,
+        }],
+        brand_name="Merk Uji",
+        producer_name="Produsen Uji",
+        tanggal_generate="12 Desember 2026 11:00 WIB",
+        public_access_token=PRODUCT_TOKEN,
+    )
+    assert "Catatan Pemeriksaan Bahan Baku" in rendered
+    assert signed_qc_url in rendered
+    assert "CoA (Certificate of Analysis)" in rendered
+    assert signed_coa_url in rendered
 
 
 def test_journal_link_passthrough_valid():
@@ -1267,6 +1334,8 @@ ALL_TESTS = [
     test_entry_name_code_fallback,
     test_qc_report_public_hub_signed_and_only_file,
     test_qc_report_without_url_is_not_displayed,
+    test_qc_signing_failure_skips_file_and_preserves_other_signed_files,
+    test_qc_and_coa_files_render_in_original_public_hub_template,
     test_journal_link_passthrough_valid,
     test_journal_link_invalid_becomes_none_no_raise,
     test_dip_stream_bab_preserves_utf8_filename_on_disposition_toggle,
