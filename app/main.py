@@ -104,7 +104,6 @@ from app import object_store
 from app.staging_guard import assert_allowed_target as _assert_allowed_target
 
 _assert_allowed_target("startup")
-from app.excel_generator import XLSX_MIME, build_formula_workbook
 from app.efek_samping import _efek_samping_meta, register_efek_samping_routes
 from decimal import Decimal, ROUND_HALF_UP
 from datetime import datetime, date, timedelta
@@ -121,7 +120,6 @@ import uuid
 import httpx
 import unicodedata
 import logging
-from xhtml2pdf import pisa
 from slowapi import Limiter
 from slowapi.errors import RateLimitExceeded
 from typing import Optional
@@ -570,6 +568,9 @@ _install_quiet_access_log()
 async def _on_startup_quiet_access_log():
     # Uvicorn kadang configure logging setelah app di-import; pasang ulang di startup.
     _install_quiet_access_log()
+    from app.lazy_import_warmup import start_document_import_warmup
+
+    start_document_import_warmup()
 
 @app.exception_handler(RateLimitExceeded)
 async def rate_limit_handler(request: Request, exc: RateLimitExceeded):

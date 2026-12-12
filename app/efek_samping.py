@@ -13,8 +13,6 @@ from zoneinfo import ZoneInfo
 import httpx
 from fastapi import Depends, Form, Request
 from fastapi.responses import RedirectResponse
-from pypdf import PdfReader, PdfWriter
-from xhtml2pdf import pisa
 
 from app import object_store
 from app.file_validation import MAX_PDF_SIZE
@@ -223,6 +221,8 @@ class _BoundedPdfBuffer(io.BytesIO):
 
 
 async def _merge_efek_pdfs(existing_url, new_pdf) -> bytes:
+    from pypdf import PdfReader, PdfWriter
+
     writer = PdfWriter()
     if existing_url:
         try:
@@ -393,6 +393,8 @@ def register_efek_samping_routes(
         year: str = Form(""),
         half: str = Form(""),
     ):
+        from xhtml2pdf import pisa
+
         def redirect(message, error=False):
             return _bab4_redirect(product_id, message, "error_msg" if error else "success_msg")
 

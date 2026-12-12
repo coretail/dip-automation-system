@@ -91,6 +91,8 @@ jobs:
           python tests/test_flash_cookie.py
           python tests/test_bab3_documents.py
           python tests/test_python_upgrade_prep.py
+          python tests/test_lazy_imports_pdf.py
+          python tests/test_lazy_import_warmup.py
       - name: Dependency audit (report-only baseline)
         continue-on-error: true
         run: pip-audit -r requirements.txt

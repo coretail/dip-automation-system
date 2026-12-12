@@ -24,7 +24,6 @@ from datetime import date
 from typing import Optional
 
 from PIL import Image
-from xhtml2pdf import pisa
 
 _STATIC_IMAGES = os.path.join(os.path.dirname(os.path.abspath(__file__)), "static", "images")
 _BUCKET = "raw-material-docs"
@@ -357,6 +356,8 @@ def render_pdf(product: dict, company: dict, kode_produk: str, legenda: list,
 
     ``company`` = ``COMPANY_INFO[perusahaan]`` (di-inject dari main.py).
     """
+    from xhtml2pdf import pisa
+
     perusahaan = (product or {}).get("perusahaan")
     nama = (product or {}).get("nama_produk") or "-"
     tanggal = tanggal_untuk_generate((product or {}).get("tanggal_aktif_na"), tanggal_custom)

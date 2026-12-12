@@ -22,16 +22,6 @@ import logging
 import os
 
 from PIL import Image
-from pypdf import PdfReader, PdfWriter
-from pypdf import Transformation
-from pypdf.generic import (
-    ArrayObject,
-    DecodedStreamObject,
-    DictionaryObject,
-    NameObject,
-    NumberObject,
-)
-from xhtml2pdf import pisa
 
 logger = logging.getLogger(__name__)
 
@@ -48,6 +38,8 @@ SECTION_GAP = 12.0
 
 def render_html_to_pdf(html: str) -> bytes | None:
     """Render HTML string jadi bytes PDF. Return ``None`` kalau xhtml2pdf error."""
+    from xhtml2pdf import pisa
+
     buffer = io.BytesIO()
     try:
         status = pisa.CreatePDF(src=html, dest=buffer)
@@ -183,6 +175,8 @@ def render_manual_qc_pdf(templates, batch: dict, material: dict | None = None) -
 def read_pdf_pages(pdf_bytes: bytes, label: str) -> list | None:
     """Parse PDF dari bytes. Return list ``PageObject`` atau ``None`` kalau bukan
     PDF valid / rusak (supaya satu file cacat tidak menggagalkan seluruh Bab II)."""
+    from pypdf import PdfReader
+
     try:
         reader = PdfReader(io.BytesIO(pdf_bytes))
         pages = list(reader.pages)
@@ -227,6 +221,8 @@ def _get_font_key(page, bold: bool) -> str:
     /Contents halaman itu tetap memanggil /F_regular atau /F_bold — membuat font
     tidak ditemukan dan teks pada halaman tersebut tidak bisa diekstrak.
     """
+    from pypdf.generic import DictionaryObject, NameObject
+
     font_name = "/F_bold" if bold else "/F_regular"
 
     resources = page.get(NameObject("/Resources"))
@@ -254,6 +250,8 @@ def _get_font_key(page, bold: bool) -> str:
 
 def _draw_text(page, text: str, x: float, y: float, size: float, bold: bool = False) -> None:
     """Gambar satu baris teks pada koordinat pypdf (origin kiri-bawah)."""
+    from pypdf.generic import NameObject
+
     text = (text or "").strip()
     if not text:
         return
@@ -267,6 +265,8 @@ def _draw_text(page, text: str, x: float, y: float, size: float, bold: bool = Fa
 
 
 def _draw_hline(page, x1: float, y: float, x2: float) -> None:
+    from pypdf.generic import NameObject
+
     existing = page.get(NameObject("/Contents"))
     _append_content(page, f"0.27 G 0.6 w {round(x1, 2)} {round(y, 2)} m {round(x2, 2)} {round(y, 2)} l S",
                      existing)
@@ -274,6 +274,8 @@ def _draw_hline(page, x1: float, y: float, x2: float) -> None:
 
 def _append_content(page, addition: str, existing) -> None:
     """Tambahkan operator gambar ke content stream halaman secara inkremental."""
+    from pypdf.generic import DecodedStreamObject, NameObject
+
     if existing is None:
         stream = DecodedStreamObject()
         stream.set_data(b"")
@@ -286,8 +288,10 @@ def _append_content(page, addition: str, existing) -> None:
     obj.set_data(previous + separator + addition.encode("latin-1", "replace"))
 
 
-def _new_a4_page(writer: PdfWriter):
+def _new_a4_page(writer):
     """Buat halaman kosong seukuran A4."""
+    from pypdf.generic import ArrayObject, DictionaryObject, NameObject
+
     page = writer.add_blank_page(width=PAGE_WIDTH, height=PAGE_HEIGHT)
     # add_blank_page sudah menaruh MediaBox; pastikan Resources ada supaya font bisa ditambahkan.
     if page.get(NameObject("/Resources")) is None:
@@ -308,6 +312,8 @@ def _draw_page_header(page, title: str, subtitle: str) -> None:
 def _paste(page, source, left_pt: float, top_pt: float, width: float, height: float) -> bool:
     """Tempel satu halaman PDF sumber ke dalam kotak (left, top, width, height) --
     top diukur dari atas halaman. Skala proporsional, tanpa cropping, center di kotak."""
+    from pypdf import Transformation
+
     src_width = float(source.mediabox.width)
     src_height = float(source.mediabox.height)
     if src_width <= 0 or src_height <= 0 or width <= 0 or height <= 0:
@@ -351,6 +357,8 @@ def compose_material_page(material_name: str, documents: list[tuple[str, bytes]]
 
     Return bytes PDF, atau ``None`` kalau tidak ada dokumen yang bisa dipakai.
     """
+    from pypdf import PdfWriter
+
     usable: list[tuple[str, list]] = []
     for label, pdf_bytes in documents:
         pages = read_pdf_pages(pdf_bytes, label)
@@ -407,6 +415,8 @@ def build_coa_section(entries: list[tuple[str, bytes]]) -> bytes | None:
     tidak diubah, hanya diskalakan proporsional agar muat di bawah header.
     Return ``None`` kalau tidak ada satu pun COA valid.
     """
+    from pypdf import PdfWriter
+
     writer = PdfWriter()
     inner_width = PAGE_WIDTH - 2 * PAGE_MARGIN
     written = 0

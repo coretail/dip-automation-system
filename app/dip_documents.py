@@ -22,8 +22,6 @@ from urllib.parse import quote
 import httpx
 from fastapi import Depends, HTTPException, Response
 from fastapi.responses import RedirectResponse
-from pypdf import PdfReader, PdfWriter
-from xhtml2pdf import pisa
 
 from app import bab2_pdf
 from app.journal_link import build_daftar_jurnal
@@ -137,6 +135,9 @@ def register_dip_document_routes(
     # =====================================================================
     @app.get("/products/{product_id}/bab2/download")
     async def download_bab2_document(product_id: str, current_user: dict = Depends(get_current_user)):
+        from pypdf import PdfReader, PdfWriter
+        from xhtml2pdf import pisa
+
         try:
             product_resp = supabase.table("products").select("*").eq("id", product_id).eq("is_deleted", False).single().execute()
         except Exception as e:
@@ -369,6 +370,8 @@ def register_dip_document_routes(
     # =====================================================================
     @app.get("/products/{product_id}/bab2/download-zip")
     async def download_bab2_document_zip(product_id: str, current_user: dict = Depends(get_current_user)):
+        from xhtml2pdf import pisa
+
         try:
             product_resp = supabase.table("products").select("*").eq("id", product_id).eq("is_deleted", False).single().execute()
         except Exception as e:
@@ -555,6 +558,9 @@ def register_dip_document_routes(
     # =====================================================================
     @app.get("/products/{product_id}/bab1/download")
     async def download_bab1_document(product_id: str, current_user: dict = Depends(get_current_user)):
+        from pypdf import PdfReader, PdfWriter
+        from xhtml2pdf import pisa
+
         try:
             product_resp = supabase.table("products").select("*").eq("id", product_id).eq("is_deleted", False).single().execute()
         except Exception as e:
@@ -659,6 +665,9 @@ def register_dip_document_routes(
         product_id: str,
         current_user: dict = Depends(get_current_user)
     ):
+        from pypdf import PdfReader, PdfWriter
+        from xhtml2pdf import pisa
+
         # 1. AMBIL DATA PRODUK
         try:
             prod_resp = supabase.table("products").select("*, brands(name)").eq("id", product_id).eq("is_deleted", False).single().execute()
@@ -882,6 +891,9 @@ def register_dip_document_routes(
         product_id: str,
         current_user: dict = Depends(get_current_user)
     ):
+        from pypdf import PdfReader, PdfWriter
+        from xhtml2pdf import pisa
+
         # 1. AMBIL DATA PRODUK & PERUSAHAAN
         try:
             prod_resp = supabase.table("products").select("*, brands(name)").eq("id", product_id).eq("is_deleted", False).single().execute()

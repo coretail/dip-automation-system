@@ -38,13 +38,18 @@ Dipakai oleh route:
     GET /products/{product_id}/qualitative-quantitative/export-xlsx
 """
 
+from __future__ import annotations
+
 import io
 import os
+from threading import Lock
+from typing import TYPE_CHECKING
 
-from openpyxl import Workbook
-from openpyxl.drawing.image import Image as XLImage
-from openpyxl.styles import Alignment, Border, Font, PatternFill, Side
-from openpyxl.utils import get_column_letter
+if TYPE_CHECKING:
+    from openpyxl import Workbook
+    from openpyxl.drawing.image import Image as XLImage
+    from openpyxl.styles import Alignment, Border, PatternFill, Side
+    from openpyxl.utils import get_column_letter
 
 # ==================== KONSTANTA STYLING ====================
 # Format angka mengikuti dokumen acuan: data 4 desimal, baris Total 3 desimal.
@@ -56,48 +61,113 @@ COL_WIDTH_PADDING = 2.0        # padding ditambahkan ke panjang teks terpanjang
 
 XLSX_MIME = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
 
+_OPENPYXL_LOCK = Lock()
+_OPENPYXL_LOADED = False
+
+
+def _load_openpyxl() -> None:
+    """Load spreadsheet classes and styles on the first export request only."""
+    global _OPENPYXL_LOADED
+    if _OPENPYXL_LOADED:
+        return
+    with _OPENPYXL_LOCK:
+        if _OPENPYXL_LOADED:
+            return
+
+        from openpyxl import Workbook
+        from openpyxl.drawing.image import Image as XLImage
+        from openpyxl.styles import Alignment, Border, Font, PatternFill, Side
+        from openpyxl.utils import get_column_letter
+
+        HEADER_FILL_ERFI = PatternFill("solid", fgColor="FFCC99")
+        HEADER_FILL_HEKA = PatternFill("solid", fgColor="DCE6F1")
+        HEADER_FILL = HEADER_FILL_HEKA
+        TOTAL_FILL = PatternFill("solid", fgColor="DCE6F1")
+        NOTE_FILL = PatternFill("solid", fgColor="FEF9C3")
+        ACTIVE_FILL = PatternFill("solid", fgColor="FFFF00")
+
+        _SIDE_THIN = Side(style="thin", color="000000")
+        BORDER_THIN = Border(left=_SIDE_THIN, right=_SIDE_THIN,
+                             top=_SIDE_THIN, bottom=_SIDE_THIN)
+        BORDER_HEADER = Border(left=_SIDE_THIN, right=_SIDE_THIN, top=_SIDE_THIN)
+        BORDER_TOTAL_TOP = Border(left=_SIDE_THIN, right=_SIDE_THIN, top=_SIDE_THIN)
+        BORDER_TOTAL_BOTTOM = Border(left=_SIDE_THIN, right=_SIDE_THIN, bottom=_SIDE_THIN)
+
+        FONT_NORMAL = Font(name="Trebuchet MS", size=11)
+        FONT_BOLD = Font(name="Trebuchet MS", size=11, bold=True)
+        FONT_TITLE = Font(name="Arial", size=12, bold=True)
+        FONT_INFO = Font(name="Arial", size=12, bold=True)
+        FONT_TOTAL = Font(name="Arial", size=12, bold=True)
+        FONT_SIGN = Font(name="Arial", size=11)
+        _FONT_LETTERHEAD_FALLBACK = Font(name="Trebuchet MS", size=14, bold=True)
+
+        ALIGN_LEFT_CENTER_WRAP = Alignment(horizontal="left", vertical="center", wrap_text=True)
+        ALIGN_LEFT_CENTER = Alignment(horizontal="left", vertical="center")
+        ALIGN_LEFT_TOP_WRAP = Alignment(horizontal="left", vertical="top", wrap_text=True)
+        ALIGN_CENTER = Alignment(horizontal="center", vertical="center")
+        ALIGN_CENTER_WRAP = Alignment(horizontal="center", vertical="center", wrap_text=True)
+        ALIGN_CENTER_TOP_WRAP = Alignment(horizontal="center", vertical="center", wrap_text=True)
+        ALIGN_RIGHT = Alignment(horizontal="right", vertical="top")
+
+        TD_NOTE_FILL = PatternFill("solid", fgColor="FFFF00")
+        FONT_TD = Font(name="Calibri", size=11)
+        FONT_TD_BOLD = Font(name="Calibri", size=11, bold=True)
+        FONT_TD_NA = Font(name="Arial", size=11, color="FF333333")
+        ALIGN_TD_LABEL = Alignment(horizontal="left", vertical="center")
+        ALIGN_TD_LABEL_WRAP = Alignment(horizontal="left", vertical="center", wrap_text=True)
+        ALIGN_TD_GENERAL = Alignment(horizontal="left", vertical="center")
+        ALIGN_TD_LEFT_WRAP = Alignment(horizontal="left", vertical="center", wrap_text=True)
+        ALIGN_TD_JUSTIFY_WRAP = Alignment(horizontal="justify", vertical="center", wrap_text=True)
+        ALIGN_TD_CENTER = Alignment(horizontal="center", vertical="center")
+        ALIGN_TD_CENTER_WRAP = Alignment(horizontal="center", vertical="center", wrap_text=True)
+
+        globals().update({
+            key: value for key, value in locals().items()
+            if key not in {"key", "value"}
+        })
+        _OPENPYXL_LOADED = True
+
 # Warna header tabel berbeda per perusahaan:
 #   - PT Erfi -> peach (#FFCC99)
 #   - PT Heka -> biru muda (#DCE6F1), hasil resolusi tema Excel "Accent 1"
 #     lighten 80% sesuai dokumen acuan. TIDAK diubah.
-HEADER_FILL_ERFI = PatternFill("solid", fgColor="FFCC99")
-HEADER_FILL_HEKA = PatternFill("solid", fgColor="DCE6F1")
-HEADER_FILL = HEADER_FILL_HEKA          # alias: dipakai kalau perusahaan tak terdeteksi
-TOTAL_FILL = PatternFill("solid", fgColor="DCE6F1")
-NOTE_FILL = PatternFill("solid", fgColor="FEF9C3")
+HEADER_FILL_ERFI = None
+HEADER_FILL_HEKA = None
+HEADER_FILL = None
+TOTAL_FILL = None
+NOTE_FILL = None
 # Baris bahan aktif ditandai kuning (mengikuti dokumen acuan)
-ACTIVE_FILL = PatternFill("solid", fgColor="FFFF00")
+ACTIVE_FILL = None
 
 # Border dokumen acuan memakai garis TIPIS hitam (bukan medium abu-abu).
-_SIDE_THIN = Side(style="thin", color="000000")
-BORDER_THIN = Border(left=_SIDE_THIN, right=_SIDE_THIN,
-                     top=_SIDE_THIN, bottom=_SIDE_THIN)
+_SIDE_THIN = None
+BORDER_THIN = None
 # Baris header: atas + kiri + kanan, TANPA garis bawah (mengikuti acuan).
-BORDER_HEADER = Border(left=_SIDE_THIN, right=_SIDE_THIN, top=_SIDE_THIN)
+BORDER_HEADER = None
 # Baris Total sheet "Formula INCI Murni": garis atas, tanpa bawah.
-BORDER_TOTAL_TOP = Border(left=_SIDE_THIN, right=_SIDE_THIN, top=_SIDE_THIN)
+BORDER_TOTAL_TOP = None
 # Baris Total sheet "Formula Nama Dagang": garis bawah, tanpa atas
 # (garis pemisah datang dari border bawah baris data terakhir).
-BORDER_TOTAL_BOTTOM = Border(left=_SIDE_THIN, right=_SIDE_THIN, bottom=_SIDE_THIN)
+BORDER_TOTAL_BOTTOM = None
 
 # Font: judul, blok info, Total, dan tanda tangan memakai Arial;
 # isi tabel memakai Trebuchet MS (mengikuti dokumen acuan).
-FONT_NORMAL = Font(name="Trebuchet MS", size=11)
-FONT_BOLD = Font(name="Trebuchet MS", size=11, bold=True)
-FONT_TITLE = Font(name="Arial", size=12, bold=True)
-FONT_INFO = Font(name="Arial", size=12, bold=True)
-FONT_TOTAL = Font(name="Arial", size=12, bold=True)
-FONT_SIGN = Font(name="Arial", size=11)
+FONT_NORMAL = None
+FONT_BOLD = None
+FONT_TITLE = None
+FONT_INFO = None
+FONT_TOTAL = None
+FONT_SIGN = None
 # Font khusus fallback letterhead (teks, tanpa gambar kop):
-_FONT_LETTERHEAD_FALLBACK = Font(name="Trebuchet MS", size=14, bold=True)
+_FONT_LETTERHEAD_FALLBACK = None
 
-ALIGN_LEFT_CENTER_WRAP = Alignment(horizontal="left", vertical="center", wrap_text=True)
-ALIGN_LEFT_CENTER = Alignment(horizontal="left", vertical="center")
-ALIGN_LEFT_TOP_WRAP = Alignment(horizontal="left", vertical="top", wrap_text=True)
-ALIGN_CENTER = Alignment(horizontal="center", vertical="center")
-ALIGN_CENTER_WRAP = Alignment(horizontal="center", vertical="center", wrap_text=True)
-ALIGN_CENTER_TOP_WRAP = Alignment(horizontal="center", vertical="top", wrap_text=True)
-ALIGN_RIGHT = Alignment(horizontal="right", vertical="top")
+ALIGN_LEFT_CENTER_WRAP = None
+ALIGN_LEFT_CENTER = None
+ALIGN_LEFT_TOP_WRAP = None
+ALIGN_CENTER = None
+ALIGN_CENTER_WRAP = None
+ALIGN_CENTER_TOP_WRAP = None
+ALIGN_RIGHT = None
 
 # ==================== KONSTANTA LAYOUT (mengikuti dokumen acuan) ====================
 # Kolom A sengaja dibiarkan sebagai margin kiri; seluruh tabel mulai di kolom B.
@@ -171,8 +241,9 @@ def _set_merged(ws, cell_range: str, value, font=None, align=None):
 
 
 def _border_range(ws, row_start: int, row_end: int, col_start: int, col_end: int,
-                  border: Border = BORDER_THIN):
+                  border: Border | None = None):
     """Terapkan border pada SELURUH sel dalam rentang (termasuk sel di bawah merge)."""
+    border = BORDER_THIN if border is None else border
     for row in range(row_start, row_end + 1):
         for col in range(col_start, col_end + 1):
             ws.cell(row=row, column=col).border = border
@@ -623,19 +694,19 @@ TD_COL_WIDTHS = {3: 4.71, 4: 11.43, 5: 10.29, 6: 10.57,
                  7: 12.0, 8: 12.86, 9: 18.29, 10: 22.86}
 TD_ROW_HEIGHT = 15.0
 # Kotak keterangan tambahan: kuning polos + bold + center (sama acuan).
-TD_NOTE_FILL = PatternFill("solid", fgColor="FFFF00")
+TD_NOTE_FILL = None
 
-FONT_TD = Font(name="Calibri", size=11)
-FONT_TD_BOLD = Font(name="Calibri", size=11, bold=True)
-FONT_TD_NA = Font(name="Arial", size=11, color="FF333333")
+FONT_TD = None
+FONT_TD_BOLD = None
+FONT_TD_NA = None
 
-ALIGN_TD_LABEL = Alignment(horizontal="left", vertical="center")
-ALIGN_TD_LABEL_WRAP = Alignment(horizontal="left", vertical="center", wrap_text=True)
-ALIGN_TD_GENERAL = Alignment(horizontal="left", vertical="center")
-ALIGN_TD_LEFT_WRAP = Alignment(horizontal="left", vertical="center", wrap_text=True)
-ALIGN_TD_JUSTIFY_WRAP = Alignment(horizontal="justify", vertical="center", wrap_text=True)
-ALIGN_TD_CENTER = Alignment(horizontal="center", vertical="center")
-ALIGN_TD_CENTER_WRAP = Alignment(horizontal="center", vertical="center", wrap_text=True)
+ALIGN_TD_LABEL = None
+ALIGN_TD_LABEL_WRAP = None
+ALIGN_TD_GENERAL = None
+ALIGN_TD_LEFT_WRAP = None
+ALIGN_TD_JUSTIFY_WRAP = None
+ALIGN_TD_CENTER = None
+ALIGN_TD_CENTER_WRAP = None
 
 
 def _td_address_lines(company: dict) -> list[str]:
@@ -800,6 +871,7 @@ def build_formula_workbook(product: dict, trade_breakdown: list,
       2. "Formula INCI Murni"   -- agregasi total per INCI (sorted desc %)
       3. "Text Design"          -- informasi label/kemasan utk desain kemasan
     """
+    _load_openpyxl()
     wb = Workbook()
     _sheet_formula_trade(wb, product, trade_breakdown, company)
     _sheet_formula_pure(wb, product, pure_breakdown, company)
