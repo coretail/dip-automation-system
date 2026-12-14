@@ -1,6 +1,6 @@
 # Aplikasi Penyusun Dokumen Informasi Produk (DIP) Kosmetik
 
-![Python Version](https://img.shields.io/badge/python-3.11.18-blue)
+![Python Version](https://img.shields.io/badge/python-3.15.3-blue)
 ![Framework](https://img.shields.io/badge/framework-FastAPI-green)
 ![Database](https://img.shields.io/badge/database-Supabase-emerald)
 ![Status](https://img.shields.io/badge/status-Bab_I_to_IV_Selesai-brightgreen)
@@ -130,7 +130,7 @@ Bab I, III, dan IV di-generate dengan satu pendekatan: halaman cover/checklist d
 
 ## 🛠️ Tech Stack
 
-* **Backend:** Python 3.11.18 (dipin via `.python-version`), FastAPI, Uvicorn, `slowapi` (rate limiting)
+* **Backend:** Python 3.15.3 (dipin via `.python-version`), FastAPI, Uvicorn, `slowapi` (rate limiting)
 * **Database & Storage:** Supabase (PostgreSQL, Supabase Storage) — satu klien global memakai service role
 * **Frontend:** Jinja2 Templates, HTML5, Tailwind CSS v4 (`@tailwindcss/browser`), JavaScript (vanilla, tanpa build step)
 * **Document Generation:** `xhtml2pdf` (render HTML ke PDF), `pypdf` (merge PDF **dan komposisi layout halaman Bab II**), `openpyxl` (export Excel)
@@ -174,7 +174,7 @@ Semua dipin dengan versi exact:
 ## 🚀 Panduan Pengoperasian Lokal
 
 ### 1. Prasyarat
-* Python 3.11.18 (lihat `.python-version`; Python 3.11 hanya menerima patch keamanan sampai Oktober 2027)
+* Python 3.15.3 (lihat `.python-version`)
 * Akun Supabase (untuk URL Database dan Service Role Key)
 
 ### 2. Kloning Repository & Instalasi
@@ -234,7 +234,7 @@ Mode staging diaktifkan dengan `DIP_APP_ENV=staging` + file `.env.staging` (cont
 
 #### Render staging dan benchmark Python
 
-Untuk layanan `dip-automation-system-staging`, gunakan start command `python scripts/run_render_staging.py` dari root repo dan health check `/health`. Atur deployment manual, compute setara produksi, satu instance, `PYTHON_VERSION=3.11.18` untuk baseline, dan environment khusus staging dengan `DIP_APP_ENV=staging`, `STORAGE_BACKEND=dual`, serta `R2_BUCKET_SUFFIX=-stg`. Launcher membaca konfigurasi dari environment layanan dan bind satu worker ke `0.0.0.0:$PORT`. Log `STAGING PREFLIGHT PASS` mencatat versi Python. Log `STAGING SERVER READY` mencatat durasi proses sampai listener siap dan peak RSS dalam KiB.
+Untuk layanan `dip-automation-system-staging`, gunakan start command `python scripts/run_render_staging.py` dari root repo dan health check `/health`. Atur deployment manual, compute setara produksi, satu instance, dan environment khusus staging dengan `DIP_APP_ENV=staging`, `STORAGE_BACKEND=dual`, serta `R2_BUCKET_SUFFIX=-stg`. Tetapkan `PYTHON_VERSION=3.11.18` untuk baseline A dan `PYTHON_VERSION=3.15.3` untuk kandidat upgrade. Launcher membaca konfigurasi dari environment layanan dan bind satu worker ke `0.0.0.0:$PORT`. Log `STAGING PREFLIGHT PASS` mencatat versi Python. Log `STAGING SERVER READY` mencatat durasi proses sampai listener siap dan peak RSS dalam KiB.
 
 `Server-Timing: app;dur=…` mengukur waktu sampai header respons dikirim. Log `request_timing` mencatat durasi sampai handler ASGI selesai dan memakai pola route. Untuk membandingkan runtime, pakai fixture Bab I, resource, worker, dan konfigurasi yang sama.
 
@@ -331,6 +331,8 @@ dip-automation-system/
 ├── README.md                   # Dokumen ini
 └── panduan_dip_automation_system.md  # Panduan operasional & teknis lengkap
 ```
+
+Job `quality` menunggu seluruh matriks kompatibilitas. Skrip pure-local berjalan di Ubuntu dengan Python 3.11.18 dan 3.15.3 serta di Windows dengan Python 3.15.3.
 
 Skrip pure-local yang terdaftar di CI: `test_storage_r2.py`, `test_security_guards.py`, `test_auth_matrix.py`, `test_audit_regressions.py`, `test_dip_public.py`, `test_log_activity_normalize.py`, `test_env_guard.py`, `test_raw_materials.py`, `test_profile_and_display_name.py`, `test_notes_author_resolution.py`, `test_greeting_cache_guard.py`, `test_tenant_guards.py`, `test_bab2_qc_mengetahui.py`, `test_access_log_redaction.py`, `test_auth_profile_fail_closed.py`, `test_csrf_guard.py`, `test_journal_links.py`, `test_pagination_and_ed.py`, `test_greeting_budget.py`, `test_mailer.py`, `test_invite_admin.py`, `test_invite_activation.py`, `test_invite_rate_limit.py`, `test_invite_login_message.py`, `test_batch_coding_pdf.py`, `test_invite_ui.py`, `test_flash_cookie.py`, `test_bab3_documents.py`, `test_python_upgrade_prep.py`, `verify_po_analytics_detail.py`, dan `verify_product_attachments.py`. Test baru harus ditambahkan ke whitelist `!/tests/nama.py` karena `/tests/*` di-ignore. Skrip `e2e_*.py` memerlukan staging; `verify_audit_db_state.py` memeriksa database dan tetap di luar CI.
 

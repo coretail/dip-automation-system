@@ -80,7 +80,6 @@ PRODUCT_PAGES = [
 # Respons berupa file/PDF atau redirect: dicek lewat request (bukan page.goto,
 # karena Chromium headless memperlakukan PDF inline sebagai download).
 PRODUCT_FILE_ENDPOINTS = [
-    "/products/{id}/finished-spec/preview",
     "/products/{id}/qualitative-quantitative/export-xlsx",
 ]
 ERROR_MARKERS = ("Internal Server Error", "Traceback (most recent call last)", "NameError")
@@ -227,6 +226,26 @@ def fetch_ok(ctx, base_url: str, path: str) -> bool:
     """GET via request (ikut redirect). OK bila status akhir < 400."""
     r = ctx.request.get(base_url + path)
     return record(f"GET {path} (file/redirect)", r.status < 400, f"HTTP {r.status}")
+
+
+def check_finished_spec_preview(ctx, base_url: str, db, product_id: str) -> None:
+    """Cek batas perusahaan dan preview dari fixture Erfi yang aktif."""
+    product = db.table("products").select("perusahaan").eq("id", product_id).single().execute().data
+    preview_path = "/products/{id}/finished-spec/preview"
+    if product["perusahaan"] == "PT Erfi":
+        fetch_ok(ctx, base_url, preview_path.format(id=product_id))
+        return
+
+    response = ctx.request.get(base_url + preview_path.format(id=product_id), max_redirects=0)
+    record("preview spesifikasi produk di luar PT Erfi ditolak", response.status == 403, f"HTTP {response.status}")
+    erfi = (
+        db.table("products").select("id").eq("perusahaan", "PT Erfi").eq("is_deleted", False)
+        .order("id").limit(1).execute().data
+    )
+    if erfi:
+        fetch_ok(ctx, base_url, preview_path.format(id=erfi[0]["id"]))
+    else:
+        skip("preview spesifikasi PT Erfi", "tidak ada produk aktif PT Erfi di staging")
 
 
 def dashboard_cookie_paths(ctx, page, base_url: str) -> None:
@@ -428,6 +447,7 @@ def run_ui(base_url: str, email: str, password: str, db, marker: str,
                     visit(page, tpl.format(id=pid))
                 for tpl in PRODUCT_FILE_ENDPOINTS:
                     fetch_ok(ctx, base_url, tpl.format(id=pid))
+                check_finished_spec_preview(ctx, base_url, db, pid)
             else:
                 skip("halaman produk", "tidak ada produk di dashboard staging")
             api_check(ctx, base_url)                              # C
