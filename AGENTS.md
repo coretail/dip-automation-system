@@ -16,6 +16,7 @@
 - Unit/verification adalah skrip standalone: misalnya `python tests/test_storage_r2.py`, `python tests/test_tenant_guards.py`, dan skrip `verify_*.py` (lihat daftar 31 skrip pure-local CI di `README.md`). Pada mesin lokal yang memiliki `.env`, skrip unit yang meng-import `app.*` tanpa menyetel `DIP_APP_ENV` perlu dijalankan dengan mengisolasi `app.env_guard.find_dotenv_files = lambda: []` (mengikuti pola `scripts/check_static_rules.py`).
 - Tidak ada pytest config (`pytest.ini`, `pyproject.toml`, `setup.cfg`, `tox.ini`, `conftest.py`) yang ditemukan.
 - Jika `python` tidak ada di PATH, gunakan interpreter venv repo: `venv\Scripts\python.exe` di Windows atau `venv/bin/python` di Linux/macOS; `venv/` di-ignore Git.
+- Venv Python 3.15 di Windows tersedia di `D:\dip-app\venv\runtime315`.
 - E2E `e2e_*.py` membutuhkan server staging, kredensial env `STAGING_ADMIN_EMAIL`/`STAGING_ADMIN_PASSWORD`, dependency Playwright, dan menulis/cleanup data staging; bukan unit test. Nilai kredensial itu hanya ada di `LOGIN.md` di root repo (git-ignored, tidak pernah di-commit): baca dari sana saat runtime lalu export jadi env var di shell yang sama; jangan pernah menyalinnya ke `.py`, `.md`, `.env`, log, atau output apa pun.
 
 ## CI/CD (GitHub Actions)
