@@ -19,6 +19,8 @@ import sys
 import uuid
 from pathlib import Path
 from types import SimpleNamespace
+from urllib.parse import quote_plus
+from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[1]
 TESTS_DIR = Path(__file__).resolve().parent
@@ -41,6 +43,7 @@ if hasattr(sys.stdout, "reconfigure"):
 from fastapi import FastAPI, HTTPException  # noqa: E402
 from fastapi.responses import HTMLResponse, JSONResponse, Response  # noqa: E402
 from fastapi.testclient import TestClient  # noqa: E402
+from jinja2 import Environment, FileSystemLoader  # noqa: E402
 from slowapi import Limiter  # noqa: E402
 from slowapi.errors import RateLimitExceeded  # noqa: E402
 
@@ -86,6 +89,12 @@ class _FakeBuilder:
         return self
 
     def single(self):
+        return self
+
+    def order(self, *_a, **_kw):
+        return self
+
+    def limit(self, *_a, **_kw):
         return self
 
     def insert(self, *_a, **_kw):
@@ -990,6 +999,159 @@ def test_entry_name_code_fallback():
     assert entry["nama"] == "Unknown" and entry["kode"] == "-"
 
 
+class _HubTemplates:
+    def TemplateResponse(self, request=None, name=None, context=None, **_kw):
+        assert name == "dip_public_hub.html"
+        materials = context["bab2_materials"]
+        rendered = " ".join(
+            item
+            for material in materials
+            for item in [material["nama"]]
+            + [f'{file["label"]} {file["url"]}' for file in material["files"]]
+        )
+        return HTMLResponse(rendered)
+
+
+class _HubSupabase(FakeSupabase):
+    def __init__(self, batch):
+        super().__init__(
+            product={
+                "id": PID,
+                "is_deleted": False,
+                "public_access_enabled": True,
+                "public_access_token": PRODUCT_TOKEN,
+                "bpom_registered_link": False,
+                "public_access_revoked_at": None,
+                "nama_produk": "Produk Uji QC",
+                "perusahaan": "PT Erfi",
+            }
+        )
+        self.batch = batch
+
+    def table(self, name):
+        if name == "products":
+            return _FakeBuilder(single_data=dict(self.product))
+        if name == "product_formula_lines":
+            return _FakeBuilder(list_data=[{
+                "raw_material_id": "rm-qc",
+                "raw_materials": {
+                    "id": "rm-qc",
+                    "nama_dagang": "Bahan QC Tunggal",
+                    "kode_bahan_baku": "QC-01",
+                },
+            }])
+        if name == "raw_material_batches":
+            return _FakeBuilder(list_data=[self.batch] if self.batch else [])
+        return _FakeBuilder()
+
+
+def _build_qc_hub(batch, valid_urls=None):
+    parser_urls = valid_urls if valid_urls is not None else {
+        "https://storage.example/catatan/qc.pdf": ("bahan-baku", "catatan/qc.pdf")
+    }
+    app = FastAPI()
+    limiter = Limiter(key_func=lambda request: "192.0.2.1")
+    limiter._storage.reset()
+    register_dip_public_routes(
+        app=app,
+        templates=_HubTemplates(),
+        supabase=_HubSupabase(batch),
+        get_company_info=lambda perusahaan: {"name": perusahaan},
+        extract_id_from_slug=lambda slug: PID if PID in slug else None,
+        client_ip=lambda request: "127.0.0.1",
+        apply_company_specific_docs=lambda rm, perusahaan: rm,
+        parse_storage_url=lambda url: parser_urls.get(url, (None, None)),
+        bab_generators={},
+        download_bab2_zip=None,
+        limiter=limiter,
+    )
+    return TestClient(app, raise_server_exceptions=False)
+
+
+def test_qc_report_public_hub_signed_and_only_file():
+    storage_url = "https://storage.example/catatan/qc.pdf"
+    signed_url = "https://signed.example/catatan/qc.pdf?token=short-lived"
+    client = _build_qc_hub({"qc_report_file_url": storage_url})
+    with mock.patch("app.dip_public.object_store.signed_url", return_value=signed_url) as sign:
+        response = client.get(f"/dip/produk-{PID}?access={PRODUCT_TOKEN}")
+    assert response.status_code == 200
+    assert "Bahan QC Tunggal" in response.text, "bahan dengan Catatan Pemeriksaan saja tetap harus tampil"
+    assert "Catatan Pemeriksaan Bahan Baku" in response.text
+    assert signed_url in response.text, "halaman harus memakai signed URL"
+    assert storage_url not in response.text, "URL storage asli tidak boleh bocor ke halaman publik"
+    sign.assert_called_once_with("bahan-baku", "catatan/qc.pdf", 3600, client=mock.ANY)
+
+
+def test_qc_report_without_url_is_not_displayed():
+    client = _build_qc_hub({"qc_report_file_url": None})
+    response = client.get(f"/dip/produk-{PID}?access={PRODUCT_TOKEN}")
+    assert response.status_code == 200
+    assert "Catatan Pemeriksaan Bahan Baku" not in response.text
+    assert "Bahan QC Tunggal" not in response.text, "bahan tanpa file lain atau jurnal seharusnya tersembunyi"
+
+
+def test_qc_signing_failure_skips_file_and_preserves_other_signed_files():
+    qc_storage_url = "https://storage.example/catatan/qc-invalid.pdf"
+    coa_storage_url = "https://storage.example/coa/valid.pdf"
+    signed_coa_url = "https://signed.example/coa/valid.pdf?token=short-lived"
+
+    # Jika hanya Catatan Pemeriksaan yang gagal diparse, bahan dan file harus hilang.
+    qc_only_response = _build_qc_hub(
+        {"qc_report_file_url": qc_storage_url}, valid_urls={}
+    ).get(f"/dip/produk-{PID}?access={PRODUCT_TOKEN}")
+    assert qc_only_response.status_code == 200
+    assert "Bahan QC Tunggal" not in qc_only_response.text
+    assert "Catatan Pemeriksaan Bahan Baku" not in qc_only_response.text
+    assert "None" not in qc_only_response.text
+    assert qc_storage_url not in qc_only_response.text
+
+    # CoA yang lolos signing tetap ditampilkan ketika Catatan Pemeriksaan gagal diparse.
+    client = _build_qc_hub(
+        {"qc_report_file_url": qc_storage_url, "coa_file_url": coa_storage_url},
+        valid_urls={coa_storage_url: ("bahan-baku", "coa/valid.pdf")},
+    )
+    with mock.patch("app.dip_public.object_store.signed_url", return_value=signed_coa_url) as sign:
+        response = client.get(f"/dip/produk-{PID}?access={PRODUCT_TOKEN}")
+    assert response.status_code == 200
+    assert "Bahan QC Tunggal" in response.text
+    assert "Catatan Pemeriksaan Bahan Baku" not in response.text
+    assert "CoA (Certificate of Analysis)" in response.text
+    assert signed_coa_url in response.text
+    assert qc_storage_url not in response.text and coa_storage_url not in response.text
+    assert "None" not in response.text
+    sign.assert_called_once_with("bahan-baku", "coa/valid.pdf", 3600, client=mock.ANY)
+
+
+def test_qc_and_coa_files_render_in_original_public_hub_template():
+    environment = Environment(loader=FileSystemLoader(str(ROOT / "app" / "templates")), autoescape=True)
+    environment.filters["slugify"] = lambda value: str(value).lower().replace(" ", "-")
+    environment.filters["urlencode"] = quote_plus
+    template = environment.get_template("dip_public_hub.html")
+    signed_qc_url = "https://signed.example/qc.pdf?token=qc"
+    signed_coa_url = "https://signed.example/coa.pdf?token=coa"
+    rendered = template.render(
+        product={"id": PID, "nama_produk": "Produk Uji", "sediaan": "Krim", "netto": "20 g", "kemasan": "Tube"},
+        company={"nama": "PT Erfi", "logo": "/static/logo.png"},
+        bab2_materials=[{
+            "nama": "Bahan QC Tunggal",
+            "kode": "QC-01",
+            "files": [
+                {"label": "Catatan Pemeriksaan Bahan Baku", "icon": "fa-clipboard-check", "url": signed_qc_url},
+                {"label": "CoA (Certificate of Analysis)", "icon": "fa-file-circle-check", "url": signed_coa_url},
+            ],
+            "journal_link": None,
+        }],
+        brand_name="Merk Uji",
+        producer_name="Produsen Uji",
+        tanggal_generate="12 Desember 2026 11:00 WIB",
+        public_access_token=PRODUCT_TOKEN,
+    )
+    assert "Catatan Pemeriksaan Bahan Baku" in rendered
+    assert signed_qc_url in rendered
+    assert "CoA (Certificate of Analysis)" in rendered
+    assert signed_coa_url in rendered
+
+
 def test_journal_link_passthrough_valid():
     assert bab2_journal_link({"journal_link": "https://j.example/a"}) == "https://j.example/a"
     assert bab2_journal_link({"journal_link": "http://j.example/a"}) == "http://j.example/a"
@@ -1170,6 +1332,10 @@ ALL_TESTS = [
     test_entry_journal_only_still_shown,
     test_entry_nothing_hidden,
     test_entry_name_code_fallback,
+    test_qc_report_public_hub_signed_and_only_file,
+    test_qc_report_without_url_is_not_displayed,
+    test_qc_signing_failure_skips_file_and_preserves_other_signed_files,
+    test_qc_and_coa_files_render_in_original_public_hub_template,
     test_journal_link_passthrough_valid,
     test_journal_link_invalid_becomes_none_no_raise,
     test_dip_stream_bab_preserves_utf8_filename_on_disposition_toggle,
