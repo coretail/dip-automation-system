@@ -197,6 +197,6 @@ async def fetch_storage_bytes(client, url, *, label: str, timeout=30,
                     return None
                 chunks.append(chunk)
         return b"".join(chunks)
-    except Exception:
-        logger.warning("[SAFE_FETCH] %s: gagal_ambil", label)
+    except Exception as exc:
+        logger.warning("[SAFE_FETCH] %s: gagal_ambil (%s)", label, type(exc).__name__)
         return None

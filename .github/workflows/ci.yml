@@ -83,6 +83,7 @@ jobs:
         run: |
           python tests/test_storage_r2.py
           python tests/test_security_guards.py
+          python tests/test_safe_fetch_log_reason.py
           python tests/test_auth_matrix.py
           python tests/test_audit_regressions.py
           python tests/test_dip_public.py

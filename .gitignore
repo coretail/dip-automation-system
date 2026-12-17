@@ -109,6 +109,7 @@ backup-rls/
 !/tests/e2e_smoke_refactor.py
 # Unit tests security guards gabungan (security helpers, upload PDF, client IP, safe_fetch, base cache-bust) & auth matrix (pure-local).
 !/tests/test_security_guards.py
+!/tests/test_safe_fetch_log_reason.py
 !/tests/test_auth_matrix.py
 # Regression test temuan audit codebase 2026-10-21 (pure logic, tanpa koneksi/secret).
 !/tests/test_audit_regressions.py
