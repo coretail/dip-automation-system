@@ -26,7 +26,7 @@ class _Capture(logging.Handler):
         self.messages.append(record.getMessage())
 
 
-def _run_request(path: str, *, method: str = "POST", status: int = 201):
+def _run_request(path: str, *, method: str = "POST", status: int = 201, duration_s: float | None = None):
     async def app(scope, receive, send):
         scope["route"] = SimpleNamespace(path="/items/{item_id}")
         await send({"type": "http.response.start", "status": status, "headers": []})
@@ -59,7 +59,12 @@ def _run_request(path: str, *, method: str = "POST", status: int = 201):
     logger.addHandler(capture)
     logger.setLevel(logging.INFO)
     try:
-        asyncio.run(RequestTimingMiddleware(app)(scope, receive, send))
+        if duration_s is None:
+            asyncio.run(RequestTimingMiddleware(app)(scope, receive, send))
+        else:
+            ticks = iter([0.0])  # first perf_counter() call = start, every later call = finish
+            with patch("app.request_timing.perf_counter", lambda: next(ticks, duration_s)):
+                asyncio.run(RequestTimingMiddleware(app)(scope, receive, send))
     finally:
         logger.removeHandler(capture)
         logger.setLevel(previous_level)
@@ -69,13 +74,39 @@ def _run_request(path: str, *, method: str = "POST", status: int = 201):
     return capture.messages, headers
 
 
-def test_health_and_static_paths_skip_logs_and_keep_server_timing():
+def test_health_and_static_fast_success_skip_logs_and_keep_server_timing():
     with patch.dict(os.environ):
         os.environ.pop("REQUEST_TIMING_LOG", None)
         for path in ("/health", "/static/x"):
-            messages, headers = _run_request(path)
+            messages, headers = _run_request(path, method="GET", status=200)
             assert messages == []
             assert "server-timing" in headers
+
+
+def test_health_and_static_errors_are_logged():
+    with patch.dict(os.environ):
+        os.environ.pop("REQUEST_TIMING_LOG", None)
+        for path, status in (("/health", 503), ("/static/x", 404)):
+            messages, _ = _run_request(path, method="GET", status=status)
+            assert len(messages) == 1
+            assert f"status={status}" in messages[0]
+
+
+def test_health_and_static_slow_success_are_logged():
+    with patch.dict(os.environ):
+        os.environ.pop("REQUEST_TIMING_LOG", None)
+        for path in ("/health", "/static/x"):
+            messages, _ = _run_request(path, method="GET", status=200, duration_s=1.5)
+            assert len(messages) == 1
+            assert "status=200" in messages[0]
+            assert "duration_ms=1500.00" in messages[0]
+
+
+def test_health_at_threshold_is_still_quiet():
+    with patch.dict(os.environ):
+        os.environ.pop("REQUEST_TIMING_LOG", None)
+        messages, _ = _run_request("/health", method="GET", status=200, duration_s=1.0)
+    assert messages == []
 
 
 def test_other_route_logs_existing_format_by_default():
@@ -98,6 +129,10 @@ def test_false_setting_disables_logs_but_keeps_server_timing():
         assert messages == []
         assert "server-timing" in headers
 
+    with patch.dict(os.environ, {"REQUEST_TIMING_LOG": " false "}):
+        messages, _ = _run_request("/health", method="GET", status=503)
+    assert messages == []
+
 
 def test_unknown_setting_keeps_logs_enabled():
     with patch.dict(os.environ, {"REQUEST_TIMING_LOG": "unexpected"}):
@@ -109,7 +144,10 @@ def test_unknown_setting_keeps_logs_enabled():
 
 
 if __name__ == "__main__":
-    test_health_and_static_paths_skip_logs_and_keep_server_timing()
+    test_health_and_static_fast_success_skip_logs_and_keep_server_timing()
+    test_health_and_static_errors_are_logged()
+    test_health_and_static_slow_success_are_logged()
+    test_health_at_threshold_is_still_quiet()
     test_other_route_logs_existing_format_by_default()
     test_false_setting_disables_logs_but_keeps_server_timing()
     test_unknown_setting_keeps_logs_enabled()
