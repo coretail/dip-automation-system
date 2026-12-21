@@ -216,7 +216,7 @@
                     <th class="px-4 py-3">Tgl ED</th>
                     <th class="w-[12rem] max-w-[12rem] px-4 py-3 whitespace-normal break-words">Supplier</th>
                     <th class="px-4 py-3">Asal Negara</th>
-                    <th class="px-4 py-3">Produsen (Master)</th>
+                    <th class="px-4 py-3">Produsen</th>
                     <th class="px-4 py-3">Nama Bahan Baku</th>
                     <th class="px-4 py-3">Lot / Batch No.</th>
                     <th class="px-4 py-3">Qty</th>
@@ -270,9 +270,9 @@
                     <!-- Asal Negara -->
                     <td class="px-4 py-3 whitespace-nowrap text-gray-600">{{ b.asal_negara or '-' }}</td>
                     
-                    <!-- Produsen (Master) -->
+                    <!-- Produsen (produsen batch; fallback ke master bila kosong) -->
                     <td class="px-4 py-3 max-w-[160px] break-words text-gray-500">
-                        {{ b.raw_materials.produsen if b.raw_materials and b.raw_materials.produsen else '-' }}
+                        {{ b.nama_produsen or (b.raw_materials.produsen if b.raw_materials and b.raw_materials.produsen else '-') }}
                     </td>
                     
                     <!-- Nama Bahan Baku (Master Relasi) -->
