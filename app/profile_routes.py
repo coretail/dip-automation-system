@@ -8,6 +8,7 @@ from fastapi import Depends, Form, Request
 from fastapi.responses import HTMLResponse, RedirectResponse
 
 from app.profile_validation import validate_display_name
+from app.offload import offload_blocking
 
 
 WIB = ZoneInfo("Asia/Jakarta")
@@ -82,7 +83,8 @@ def register_profile_routes(
     staging_client,
 ):
     @app.get("/profile", response_class=HTMLResponse)
-    async def profile_page(
+    @offload_blocking
+    def profile_page(
         request: Request,
         current_user: dict = Depends(get_current_user),
     ):
@@ -182,7 +184,8 @@ def register_profile_routes(
 
     @app.post("/profile/display-name")
     @limiter.limit("10/minute")
-    async def update_display_name(
+    @offload_blocking
+    def update_display_name(
         request: Request,
         display_name: str = Form(""),
         current_user: dict = Depends(get_current_user),

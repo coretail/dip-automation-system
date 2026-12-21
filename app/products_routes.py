@@ -29,6 +29,7 @@ from app.product_attachments_routes import LAMPIRAN_CATEGORIES
 from app.security import assert_same_tenant
 from app.variant_components import prepare_line_preview
 from app.zip_utils import build_content_disposition, safe_doc_name
+from app.offload import offload_blocking
 
 WIB = ZoneInfo("Asia/Jakarta")
 
@@ -232,7 +233,8 @@ def register_products_routes(
 ):
 
     @app.post("/products/add")
-    async def add_product(
+    @offload_blocking
+    def add_product(
         request: Request,
         nama_produk: str = Form(...),
         perusahaan: str = Form(...),
@@ -322,7 +324,8 @@ def register_products_routes(
             return response
 
     @app.post("/products/delete/{product_id}")
-    async def delete_product(request: Request, product_id: str,
+    @offload_blocking
+    def delete_product(request: Request, product_id: str,
                              current_user: dict = Depends(get_current_user)):
         # Hanya admin yang boleh menghapus (soft delete) produk.
         if current_user.get("role") != "admin":
@@ -431,7 +434,8 @@ def register_products_routes(
         return response
 
     @app.post("/products/{product_id}/public-access/revoke")
-    async def revoke_public_access(request: Request, product_id: str,
+    @offload_blocking
+    def revoke_public_access(request: Request, product_id: str,
                                    current_user: dict = Depends(get_current_user)):
         """Cabut link publik DIP (admin). Token tidak diubah."""
         if current_user.get("role") != "admin":
@@ -499,7 +503,8 @@ def register_products_routes(
         return response
 
     @app.post("/products/{product_id}/public-access/reactivate")
-    async def reactivate_public_access(request: Request, product_id: str,
+    @offload_blocking
+    def reactivate_public_access(request: Request, product_id: str,
                                        current_user: dict = Depends(get_current_user)):
         """Aktifkan ulang link publik DIP (admin). Token LAMA tetap dipakai (tidak dirotasi)."""
         if current_user.get("role") != "admin":
@@ -566,7 +571,8 @@ def register_products_routes(
         return response
 
     @app.get("/products/{product_id}/inci-breakdown/report", response_class=HTMLResponse)
-    async def generate_inci_report(request: Request, product_id: str, current_user: dict = Depends(get_current_user)):
+    @offload_blocking
+    def generate_inci_report(request: Request, product_id: str, current_user: dict = Depends(get_current_user)):
         try:
             prod_resp = supabase.table("products").select("*").eq("id", product_id).eq("is_deleted", False).single().execute()
         except Exception as e:
@@ -644,7 +650,8 @@ def register_products_routes(
             }
         )
 
-    async def _gather_qualquant_data(product_id: str) -> dict:
+    @offload_blocking
+    def _gather_qualquant_data(product_id: str) -> dict:
         """Kumpulkan produk + breakdown formula Qual-Quan utk satu produk.
 
         Single source of truth yang dipakai bareng oleh:
@@ -870,7 +877,8 @@ def register_products_routes(
 
 
     @app.get("/products/{product_id}/finished-spec", response_class=HTMLResponse)
-    async def finished_spec_page(request: Request, product_id: str, current_user: dict = Depends(get_current_user)):
+    @offload_blocking
+    def finished_spec_page(request: Request, product_id: str, current_user: dict = Depends(get_current_user)):
         try:
             product_res = supabase.table("products").select("*").eq("id", product_id).eq("is_deleted", False).single().execute()
         except Exception as e:
@@ -914,7 +922,8 @@ def register_products_routes(
 
 
     @app.post("/products/{product_id}/finished-spec")
-    async def save_finished_spec(
+    @offload_blocking
+    def save_finished_spec(
         request: Request,
         product_id: str,
         kode_produk: Optional[str] = Form(None),
@@ -984,7 +993,8 @@ def register_products_routes(
 
 
     @app.get("/products/{product_id}/finished-spec/download")
-    async def download_finished_spec(product_id: str, current_user: dict = Depends(get_current_user)):
+    @offload_blocking
+    def download_finished_spec(product_id: str, current_user: dict = Depends(get_current_user)):
         from xhtml2pdf import pisa
 
         try:
@@ -1115,7 +1125,8 @@ def register_products_routes(
 
     # 1. Halaman Form Edit Produk
     @app.get("/products/{product_id}/edit", response_class=HTMLResponse)
-    async def edit_product_page(request: Request, product_id: str, current_user: dict = Depends(get_current_user)):
+    @offload_blocking
+    def edit_product_page(request: Request, product_id: str, current_user: dict = Depends(get_current_user)):
         try:
             prod_resp = supabase.table("products").select("*").eq("id", product_id).eq("is_deleted", False).single().execute()
         except Exception as e:
@@ -1658,7 +1669,8 @@ def register_products_routes(
         return response
 
     @app.post("/products/{product_id}/delete-file")
-    async def delete_product_file(
+    @offload_blocking
+    def delete_product_file(
         request: Request,
         product_id: str,
         field_name: str = Form(...),

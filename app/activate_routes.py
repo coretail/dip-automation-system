@@ -8,6 +8,7 @@ from fastapi import Form, Query, Request
 from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse
 
 from app.profile_validation import validate_display_name
+from app.offload import offload_blocking
 
 WIB = ZoneInfo("Asia/Jakarta")
 MIN_PASSWORD_LENGTH = 6
@@ -161,7 +162,8 @@ def register_activate_routes(
 
     @app.post("/activate", response_class=HTMLResponse)
     @limiter.limit(ACTIVATE_POST_LIMIT)
-    async def activate_submit(
+    @offload_blocking
+    def activate_submit(
         request: Request,
         token_hash: str = Form(""),
         link_type: str = Form("", alias="type"),

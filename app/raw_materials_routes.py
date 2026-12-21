@@ -34,6 +34,7 @@ from app.security import assert_same_tenant
 from app import object_store
 from app.variant_components import normalize_components, normalize_variants
 from app.zip_utils import safe_zip_name
+from app.offload import offload_blocking
 
 
 def _is_deleted_product(embedded):
@@ -1149,7 +1150,8 @@ def register_raw_materials_routes(
         )
 
     @app.get("/raw-materials", response_class=HTMLResponse)
-    async def raw_materials_page(request: Request, current_user: dict = Depends(get_current_user)):
+    @offload_blocking
+    def raw_materials_page(request: Request, current_user: dict = Depends(get_current_user)):
         materials_data, batches_data = _fetch_raw_materials_with_batches(
             supabase, batch_fallback_empty=True
         )
@@ -1309,7 +1311,8 @@ def register_raw_materials_routes(
 
     # ==================== API: PRODUK PEMAKAI BAHAN BAKU ====================
     @app.get("/raw-materials/{rm_id}/used-in-products")
-    async def get_raw_material_used_in_products(rm_id: str, current_user: dict = Depends(get_current_user)):
+    @offload_blocking
+    def get_raw_material_used_in_products(rm_id: str, current_user: dict = Depends(get_current_user)):
         """API JSON: daftar produk yang memakai bahan baku tertentu di formula-nya."""
         try:
             rm_resp = supabase.table("raw_materials") \
@@ -1427,7 +1430,8 @@ def register_raw_materials_routes(
         return response
 
     @app.get("/raw-materials/{rm_id}/spec-manual-preview")
-    async def spec_manual_preview(
+    @offload_blocking
+    def spec_manual_preview(
         rm_id: str,
         perusahaan: str = "",
         current_user: dict = Depends(get_current_user),
@@ -1480,7 +1484,8 @@ def register_raw_materials_routes(
         )
 
     @app.get("/raw-materials/batches/{batch_id}/qc-manual-preview")
-    async def qc_manual_preview(
+    @offload_blocking
+    def qc_manual_preview(
         batch_id: str,
         current_user: dict = Depends(get_current_user),
     ):
@@ -1653,7 +1658,8 @@ def register_raw_materials_routes(
             return response
 
     @app.post("/raw-materials/quick-add")
-    async def quick_add_raw_material(
+    @offload_blocking
+    def quick_add_raw_material(
         request: Request,
         nama_dagang: str = Form(...),
         kode_bahan_baku: str = Form(...),
@@ -1969,7 +1975,8 @@ def register_raw_materials_routes(
         return RedirectResponse(url="/raw-materials", status_code=303)
 
     @app.post("/raw-materials/delete/{rm_id}")
-    async def delete_raw_material(request: Request, rm_id: str,
+    @offload_blocking
+    def delete_raw_material(request: Request, rm_id: str,
                                   current_user: dict = Depends(get_current_user)):
         # Cek dulu apakah bahan baku ini masih dipakai di formula produk manapun
         usage_check = supabase.table("product_formula_lines").select("product_id, products(nama_produk)").eq("raw_material_id", rm_id).execute()
@@ -2066,7 +2073,8 @@ def register_raw_materials_routes(
 
     # ==================== ENDPOINT KELOLA VARIAN KOMPOSISI ====================
     @app.get("/raw-materials/{rm_id}/variants")
-    async def list_raw_material_variants(
+    @offload_blocking
+    def list_raw_material_variants(
         rm_id: str,
         include: str | None = None,
         current_user: dict = Depends(get_current_user),
@@ -2108,7 +2116,8 @@ def register_raw_materials_routes(
         })
 
     @app.post("/raw-materials/{rm_id}/variants/add")
-    async def add_raw_material_variant(
+    @offload_blocking
+    def add_raw_material_variant(
         request: Request,
         rm_id: str,
         nama_varian: str = Form(...),
@@ -2149,7 +2158,8 @@ def register_raw_materials_routes(
         return response
 
     @app.post("/raw-materials/{rm_id}/variants/{variant_id}/set-default")
-    async def set_default_raw_material_variant(request: Request, rm_id: str, variant_id: str,
+    @offload_blocking
+    def set_default_raw_material_variant(request: Request, rm_id: str, variant_id: str,
                                               current_user: dict = Depends(get_current_user)):
         target = supabase.table("raw_material_composition_variants") \
             .select("id, nama_varian, raw_material_id").eq("id", variant_id).limit(1).execute()
@@ -2179,7 +2189,8 @@ def register_raw_materials_routes(
         return response
 
     @app.post("/raw-materials/{rm_id}/variants/{variant_id}/delete")
-    async def delete_raw_material_variant(request: Request, rm_id: str, variant_id: str,
+    @offload_blocking
+    def delete_raw_material_variant(request: Request, rm_id: str, variant_id: str,
                                          current_user: dict = Depends(get_current_user)):
         target = supabase.table("raw_material_composition_variants") \
             .select("id, nama_varian, is_default, raw_material_id").eq("id", variant_id).limit(1).execute()
@@ -3119,7 +3130,8 @@ def register_raw_materials_routes(
 
     # ==================== ED MANAGEMENT ENDPOINTS ====================
     @app.post("/raw-materials/batches/acc-dipakai")
-    async def acc_dipakai_batch(
+    @offload_blocking
+    def acc_dipakai_batch(
         request: Request,
         batch_id: str = Form(...),
         new_expiry_date: str = Form(...),
@@ -3188,7 +3200,8 @@ def register_raw_materials_routes(
             return response
 
     @app.post("/raw-materials/batches/acc-dimusnahkan")
-    async def acc_dimusnahkan_batch(
+    @offload_blocking
+    def acc_dimusnahkan_batch(
         request: Request,
         batch_id: str = Form(...),
         catatan_qc: str = Form(...),

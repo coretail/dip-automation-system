@@ -10,6 +10,7 @@ if _os.getenv("DIP_APP_ENV", "").strip().lower() == "staging":
     _preflight_startup(_os.environ, caller="startup")
 
 from fastapi import FastAPI, Request, Form, HTTPException, Response, File, UploadFile, status, Depends
+from app.offload import offload_blocking
 import logging as _logging
 
 _logger = _logging.getLogger("dip.session")
@@ -291,7 +292,8 @@ _ED_BADGE_CACHE: dict = {"count": 0, "ts": 0.0}
 _ED_BADGE_CACHE_TTL = 60.0
 
 
-async def get_ed_notification_count() -> int:
+@offload_blocking
+def get_ed_notification_count() -> int:
     """Helper to fetch ED notification count untuk template context (badge).
 
     Performa: filter berat dikembalikan ke SQL (bukan fetch semua lalu filter
@@ -803,7 +805,8 @@ async def health_check():
     return {"status": "i know i'm strong, but ya Allah tolong"}
 
 # ================= FUNCTION Login (REPLACEMENT) =================
-async def get_current_user(request: Request):
+@offload_blocking
+def get_current_user(request: Request):
     # 1. Ambil cookie token dari browser
     token_cookie = request.cookies.get("access_token")
     if not token_cookie:
@@ -1643,7 +1646,8 @@ def _ensure_default_variant(rm_id: str, produsen: str | None = None) -> str:
 
 
 @app.post("/brands/quick-add")
-async def quick_add_brand(
+@offload_blocking
+def quick_add_brand(
     brand_name: str = Form(...),
     producer_name: str = Form(...),
     current_user: dict = Depends(get_current_user)

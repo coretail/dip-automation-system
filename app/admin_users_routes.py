@@ -12,6 +12,7 @@ from fastapi.responses import HTMLResponse, RedirectResponse
 from app import mailer
 from app.config import settings
 from app.flash_cookie import clean_visible_text
+from app.offload import offload_blocking
 
 WIB = ZoneInfo("Asia/Jakarta")
 
@@ -142,7 +143,8 @@ def register_admin_users_routes(
 
     # 1. TAMPILAN HALAMAN UTAMA USER & REGISTER
     @app.get("/admin/users", response_class=HTMLResponse)
-    async def manage_users_page(request: Request, current_user: dict = Depends(get_current_user)):
+    @offload_blocking
+    def manage_users_page(request: Request, current_user: dict = Depends(get_current_user)):
         # Proteksi: Cuma admin yang boleh masuk page ini
         if current_user["role"] != "admin":
             raise HTTPException(status_code=403, detail="Akses ditolak! Khusus Super Admin.")
@@ -231,7 +233,8 @@ def register_admin_users_routes(
 
     # 1. PROSES ADMIN BIKIN AKUN USER BARU (KHUSUS ADMIN)
     @app.post("/admin/users/create")
-    async def admin_create_user(
+    @offload_blocking
+    def admin_create_user(
         request: Request,
         email: str = Form(...),
         username: str = Form(...),
@@ -853,7 +856,8 @@ def register_admin_users_routes(
     # 1d. BATALKAN UNDANGAN USER PENDING (KHUSUS ADMIN)
     @app.post("/admin/users/cancel-invite")
     @limiter.limit("5/minute")
-    async def admin_cancel_invite(
+    @offload_blocking
+    def admin_cancel_invite(
         request: Request,
         target_uid: str = Form(...),
         current_user: dict = Depends(get_current_user),
@@ -993,7 +997,8 @@ def register_admin_users_routes(
 
     # 2. PROSES RESET PASSWORD USER (KHUSUS ADMIN)
     @app.post("/admin/users/reset-password")
-    async def admin_reset_password(
+    @offload_blocking
+    def admin_reset_password(
         request: Request,
         target_uid: str = Form(...),
         new_password: str = Form(...),
@@ -1072,7 +1077,8 @@ def register_admin_users_routes(
 
     # 3. PROSES UPDATE ROLE USER (POST)
     @app.post("/admin/users/update-role")
-    async def update_user_role(
+    @offload_blocking
+    def update_user_role(
         request: Request,
         target_uid: str = Form(...),
         new_role: str = Form(...),
@@ -1139,7 +1145,8 @@ def register_admin_users_routes(
             return RedirectResponse(url="/admin/users?error=update_failed", status_code=303)
 
     @app.post("/admin/users/delete")
-    async def delete_user(
+    @offload_blocking
+    def delete_user(
         request: Request,
         target_uid: str = Form(...),
         current_user: dict = Depends(get_current_user)

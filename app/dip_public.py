@@ -33,6 +33,7 @@ from fastapi.responses import HTMLResponse
 from app import object_store
 from app.journal_link import safe_journal_href
 from app.zip_utils import build_content_disposition
+from app.offload import offload_blocking
 
 # Zona waktu bisnis (WIB) — harus nilainya sama dengan main.py
 WIB = ZoneInfo("Asia/Jakarta")
@@ -248,7 +249,8 @@ def register_dip_public_routes(
 
     @app.get("/dip/{slug_id}", response_class=HTMLResponse)
     @_hub_ip
-    async def dip_public_hub(request: Request, slug_id: str, access: str = None):
+    @offload_blocking
+    def dip_public_hub(request: Request, slug_id: str, access: str = None):
         """Landing page/hub publik khusus verifikator BPOM untuk 1 produk.
 
         Format URL: /dip/[slug-nama-produk]-[id]
