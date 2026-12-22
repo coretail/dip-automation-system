@@ -147,6 +147,8 @@ def _classify_formula_rpc_error(exc: Exception) -> str:
         )
     ):
         return "missing"
+    if code.upper() == "P0002" and "sudah di sampah" in haystack:
+        return "deleted"
     if code.upper() in ("22023", "P0002") or message.startswith("Formula Bab 2"):
         return "validation"
     return "generic"
@@ -202,6 +204,16 @@ def _formula_failure_message(kind: str, exc: Exception) -> tuple[str, str]:
             "gagal menyimpan formula Bab 2: fungsi transaksi replace_product_formula "
             "tidak ditemukan di database (migration/010_replace_product_formula.sql "
             "belum dijalankan). Komposisi produk tidak berubah."
+        )
+    elif kind == "deleted":
+        user_msg = (
+            "Data produk dan dokumen request sudah tersimpan, tetapi formula Bab 2 tidak disimpan "
+            "karena produk sudah dipindahkan ke Sampah. Formula lama tetap utuh. Muat ulang halaman "
+            "dan pulihkan produk sebelum menyimpan formula lagi."
+        )
+        note = (
+            "formula Bab 2 ditolak database: produk sudah soft-delete pada row lock; "
+            "formula lama dipertahankan dan tidak ada audit sukses"
         )
     elif kind == "validation":
         _, detail = _rpc_error_fields(exc)

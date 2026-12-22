@@ -93,6 +93,11 @@
             <span><i class="fa-solid fa-circle-check mr-2 text-emerald-600"></i> Auth sudah tidak ada dan profil cancelling berhasil dibersihkan.</span>
             <button onclick="this.parentElement.remove()" class="text-emerald-500 hover:text-emerald-700"><i class="fa-solid fa-xmark"></i></button>
         </div>
+        {% elif request.query_params.get('status') == 'cancel_claim_recovered' %}
+        <div class="bg-emerald-50 border border-emerald-200 text-emerald-800 px-4 py-3 rounded-lg text-sm flex items-center justify-between">
+            <span><i class="fa-solid fa-circle-check mr-2 text-emerald-600"></i> Penghapusan Auth belum dimulai. Klaim usang berhasil dilepas; undangan kembali pending.</span>
+            <button onclick="this.parentElement.remove()" class="text-emerald-500 hover:text-emerald-700"><i class="fa-solid fa-xmark"></i></button>
+        </div>
         {% elif request.query_params.get('status') == 'cancel_still_exists' %}
         <div class="bg-amber-50 border border-amber-200 text-amber-800 px-4 py-3 rounded-lg text-sm flex items-center justify-between">
             <span><i class="fa-solid fa-triangle-exclamation mr-2 text-amber-600"></i> Akun Auth masih ada. Status cancelling dipertahankan dan penghapusan tidak diulang.</span>

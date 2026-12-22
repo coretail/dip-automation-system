@@ -323,7 +323,7 @@ def _test_notes_users_fail_soft():
 # Template tests
 # ---------------------------------------------------------------------------
 
-def _make_req():
+def _make_req(status=None):
     """Fake request minimal untuk render admin_users.html (extends base.html).
 
     base.html/_sidebar.html butuh request.url.path; _sidebar juga memakai
@@ -333,7 +333,7 @@ def _make_req():
 
     class _QP:
         def get(self, k, default=None):
-            return None
+            return status if k == "status" else default
 
     class _URL:
         path = "/admin/users"
@@ -429,6 +429,14 @@ def _test_template_pending_rendering():
     check("template: cancelling menyediakan rekonsiliasi tanpa menghapus Auth ulang",
           html.count("/admin/users/reconcile-cancel") == 1
           and "tidak mengulang penghapusan Auth" in html)
+    recovered_html = tpl.render(
+        request=_make_req("cancel_claim_recovered"),
+        user=admin_user, current_user=admin_user, users=[pending_user],
+        online_count=1, idle_count=0, offline_count=0, status_col_present=True,
+    )
+    check("template: klaim terverifikasi belum-start memberi pesan recovery yang akurat",
+          "Penghapusan Auth belum dimulai" in recovered_html
+          and "undangan kembali pending" in recovered_html)
     check("template: aksi reset password hanya untuk user active (1 onclick usage)",
           html.count("onclick='openResetModal(") == 1,
           f"count={html.count('onclick=' + chr(39) + 'openResetModal(')} (tanpa def)")

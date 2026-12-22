@@ -108,7 +108,10 @@ class Query:
         self._order = None
         self._limit = None
 
-    def select(self, *a, **k): self.op = "select"; return self
+    def select(self, *a, **k):
+        if self.op not in ("update", "delete"):
+            self.op = "select"
+        return self
     def insert(self, payload): self.op, self.payload = "insert", payload; return self
     def update(self, payload): self.op, self.payload = "update", payload; return self
     def delete(self): self.op = "delete"; return self
@@ -590,6 +593,38 @@ def test_p3_1_ed_badge_single_flight_failure():
         m, sb, res, _ = _ed_stampede(fail=True)
     check("P3-1 kegagalan refresh dibagi ke pengikut (tanpa query ulang)", sb.executes == 1, f"executes={sb.executes}")
     check("P3-1 hasil gagal = 0 dan tidak di-cache", set(res) == {0} and not m._ED_BADGE_CACHE["ts"], repr(res))
+
+
+def test_p2_formula_rpc_rejects_soft_deleted_product_before_formula_delete():
+    import app.products_routes as pr
+
+    migration_path = ROOT / "migration" / "020_guard_deleted_product_formula.sql"
+    sql = migration_path.read_text(encoding="utf-8") if migration_path.exists() else ""
+    lower = sql.lower()
+    lock_pos = lower.find("for update")
+    predicate_pos = lower.find("p.is_deleted = false")
+    delete_pos = lower.find("delete from public.product_formula_lines")
+    check("P2 formula RPC 020 keeps existing signature via CREATE OR REPLACE",
+          "create or replace function public.replace_product_formula(" in lower
+          and "p_product_id uuid" in lower and "p_lines jsonb" in lower
+          and "returns integer" in lower)
+    check("P2 formula RPC checks is_deleted=false in locked product SELECT",
+          predicate_pos >= 0 and lock_pos > predicate_pos,
+          f"predicate={predicate_pos}, lock={lock_pos}")
+    check("P2 formula RPC rejects deleted product before formula DELETE",
+          lock_pos >= 0 and delete_pos > lock_pos
+          and "using errcode = 'p0002'" in lower)
+
+    deleted = RuntimeError("database detail is not user-safe")
+    deleted.code = "P0002"
+    deleted.message = "Formula Bab 2: produk sudah di Sampah, formula tidak disimpan."
+    kind = pr._classify_formula_rpc_error(deleted)
+    user_message, audit_note = pr._formula_failure_message(kind, deleted)
+    check("P2 deleted-product RPC error gets a distinct conflict classification", kind == "deleted")
+    check("P2 user message says old formula remains and product needs restore",
+          "Formula lama tetap utuh" in user_message and "pulihkan produk" in user_message)
+    check("P2 audit note is failed/deleted accurate, no success wording",
+          "soft-delete" in audit_note and "tidak ada audit sukses" in audit_note)
 
 
 def main() -> int:
