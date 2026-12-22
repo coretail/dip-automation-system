@@ -84,7 +84,7 @@ def main() -> int:
             print("[PASS] cancel invite removes the claimed staging account")
 
             stage = "stale cancelling reconciliation and UI"
-            stale_uid, stale_email = new_auth_user("reconcile")
+            stale_uid, stale_email = new_auth_user("reconcile-unstarted")
             claim_id = str(uuid.uuid4())
             now = datetime.now(timezone.utc).isoformat()
             stale_claim_time = datetime.now(timezone.utc).replace(year=datetime.now(timezone.utc).year - 1).isoformat()
@@ -95,26 +95,47 @@ def main() -> int:
                 "status": "cancelling",
                 "cancel_claim_id": claim_id,
                 "cancel_claimed_at": stale_claim_time,
+                "cancel_auth_started_at": None,
                 "invited_email": stale_email,
                 "invited_at": now,
             }).execute()
+            reconcile = context.request.post(
+                f"{base_url}/admin/users/reconcile-cancel",
+                form={"target_uid": stale_uid}, headers=headers, max_redirects=0,
+            )
+            current = db.table("profiles").select("status,cancel_claim_id,cancel_auth_started_at").eq("id", stale_uid).single().execute().data
+            assert reconcile.status == 303 and "cancel_claim_recovered" in reconcile.headers.get("location", "")
+            assert current["status"] == "pending" and current["cancel_claim_id"] is None
+            db.auth.admin.get_user_by_id(stale_uid)
+            print("[PASS] unstarted stale claim returns to pending without deleting Auth")
+
+            started_uid, started_email = new_auth_user("reconcile-started")
+            started_claim_id = str(uuid.uuid4())
+            started_at = datetime.now(timezone.utc).isoformat()
+            db.table("profiles").insert({
+                "id": started_uid, "full_name": f"e2e-pr148-reconcile-started-{run_id}",
+                "role": "staff", "status": "cancelling", "cancel_claim_id": started_claim_id,
+                "cancel_claimed_at": stale_claim_time, "cancel_auth_started_at": started_at,
+                "invited_email": started_email, "invited_at": now,
+            }).execute()
             page.goto("/admin/users")
             row_match = re.search(
-                r'<tr[^>]*data-user-id="' + re.escape(stale_uid) + r'"[\s\S]*?</tr>',
-                page.content(),
+                r'<tr[^>]*data-user-id="' + re.escape(started_uid) + r'"[\s\S]*?</tr>', page.content(),
             )
             assert row_match and "Cancelling" in row_match.group(0)
             assert "/admin/users/reconcile-cancel" in row_match.group(0)
             assert "/admin/users/resend-invite" not in row_match.group(0)
             assert "/admin/users/cancel-invite" not in row_match.group(0)
-            reconcile = context.request.post(
-                f"{base_url}/admin/users/reconcile-cancel",
-                form={"target_uid": stale_uid}, headers=headers, max_redirects=0,
+            reconcile_started = context.request.post(
+                f"{base_url}/admin/users/reconcile-cancel", form={"target_uid": started_uid},
+                headers=headers, max_redirects=0,
             )
-            current = db.table("profiles").select("status,cancel_claim_id").eq("id", stale_uid).single().execute().data
-            assert reconcile.status == 303 and "cancel_still_exists" in reconcile.headers.get("location", "")
-            assert current["status"] == "cancelling" and current["cancel_claim_id"] == claim_id
-            print("[PASS] cancelling UI hides resend and recovery never reissues Auth delete")
+            current = db.table("profiles").select("status,cancel_claim_id").eq("id", started_uid).single().execute().data
+            db.auth.admin.get_user_by_id(started_uid)
+            assert reconcile_started.status == 303
+            assert "status=cancel_still_exists" in reconcile_started.headers.get("location", "")
+            assert current["status"] == "cancelling" and current["cancel_claim_id"] == started_claim_id
+            print("[PASS] started cancellation remains cancelling while Auth exists; no repeat delete")
 
             stage = "variant atomic routes"
             raw_material_id = str(uuid.uuid4())

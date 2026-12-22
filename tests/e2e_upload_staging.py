@@ -184,14 +184,15 @@ def check_r2(cfg: dict, expected: bytes) -> None:
 def check_log(log_path: Path, start_offset: int) -> None:
     deadline = time.time() + 10
     text = ""
+    ok_lines = []
     while time.time() < deadline:
         with open(log_path, "rb") as f:
             f.seek(start_offset)
             text = f.read().decode("utf-8", errors="replace")
-        if "storage_r2_ok" in text:
+        ok_lines = [l for l in text.splitlines() if "storage_r2_ok" in l and KEY in l]
+        if ok_lines:
             break
         time.sleep(1)
-    ok_lines = [l for l in text.splitlines() if "storage_r2_ok" in l and KEY in l]
     record("log staging: storage_r2_ok untuk key ini", len(ok_lines) >= 1,
            ok_lines[0].strip() if ok_lines else "baris tidak ditemukan")
     repair = [l for l in text.splitlines() if "storage_repair" in l]
@@ -213,6 +214,19 @@ def main() -> int:
 
     cfg = load_staging_env()
     guard(cfg, args.base_url)
+
+    # Preserve the existing NIB in both providers and its DB row. This script
+    # intentionally uses the legacy fixed key, so every exit path restores it.
+    from supabase import create_client
+    db = create_client(cfg["SUPABASE_URL"], cfg["SUPABASE_SERVICE_ROLE_KEY"])
+    row_resp = db.table("nib_documents").select("id,perusahaan,file_url").eq("perusahaan", COMPANY).limit(1).execute()
+    prior_row = (row_resp.data or [None])[0]
+    if prior_row is None or not prior_row.get("file_url"):
+        sys.exit("[ABORT] NIB staging PT Erfi harus sudah ada agar fixture dapat dipulihkan.")
+    prior_supabase = db.storage.from_(BUCKET_LOGICAL).download(KEY)
+    prior_r2 = r2_client(cfg).get_object(
+        Bucket=f"{BUCKET_LOGICAL}{cfg['R2_BUCKET_SUFFIX']}", Key=KEY
+    )["Body"].read()
 
     import httpx
 
@@ -243,6 +257,26 @@ def main() -> int:
             print("[SKIP] cek log (tanpa --log)")
     finally:
         pdf_path.unlink(missing_ok=True)
+        try:
+            db.storage.from_(BUCKET_LOGICAL).upload(KEY, prior_supabase, {
+                "content-type": "application/pdf", "upsert": "true",
+            })
+            r2_client(cfg).put_object(
+                Bucket=f"{BUCKET_LOGICAL}{cfg['R2_BUCKET_SUFFIX']}", Key=KEY,
+                Body=prior_r2, ContentType="application/pdf",
+            )
+            db.table("nib_documents").update({"file_url": prior_row["file_url"]})\
+                .eq("id", prior_row["id"]).execute()
+            restored_supabase = db.storage.from_(BUCKET_LOGICAL).download(KEY)
+            restored_r2 = r2_client(cfg).get_object(
+                Bucket=f"{BUCKET_LOGICAL}{cfg['R2_BUCKET_SUFFIX']}", Key=KEY
+            )["Body"].read()
+            record("NIB staging original restored in Supabase and R2",
+                   restored_supabase == prior_supabase and restored_r2 == prior_r2)
+            restored_row = db.table("nib_documents").select("file_url").eq("id", prior_row["id"]).single().execute().data
+            record("NIB staging database URL restored", restored_row["file_url"] == prior_row["file_url"])
+        except Exception as exc:  # noqa: BLE001
+            record("NIB staging backup restore", False, type(exc).__name__)
 
     failed = [n for n, ok, _ in RESULTS if not ok]
     print(f"\n{len(RESULTS) - len(failed)}/{len(RESULTS)} PASS")

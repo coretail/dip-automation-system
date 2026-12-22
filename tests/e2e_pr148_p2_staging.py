@@ -91,7 +91,10 @@ def main() -> int:
                 headers={"Origin": base_url}, max_redirects=0,
             )
             activated = db.table("profiles").select("status").eq("id", activated_uid).single().execute().data
-            check("invite activation reaches active", activation.status == 200 and activated["status"] == "active")
+            check("invite activation returns expected redirect and reaches active",
+                  activation.status == 303
+                  and activation.headers.get("location") == "/login?status=account_activated"
+                  and activated["status"] == "active")
 
             stage = "active account cancellation guard"
             active_cancel = context.request.post(
@@ -154,23 +157,22 @@ def main() -> int:
             }).execute()
             old_lines = [{"raw_material_id": raw_material_id, "percent_in_formula": "100", "variant_id": None}]
             db.rpc("replace_product_formula", {"p_product_id": product_id, "p_lines": old_lines}).execute()
-            form_items = [
-                ("nama_produk", marker), ("perusahaan", "PT Erfi"), ("formula_submitted", "1"),
-                ("raw_material_id", raw_material_id), ("percentage", "100"), ("variant_id", ""),
-            ]
             saved = context.request.post(
-                f"{base_url}/products/{product_id}/edit", form=form_items,
+                f"{base_url}/products/{product_id}/edit", form={
+                    "nama_produk": marker, "perusahaan": "PT Erfi", "formula_submitted": "1",
+                    "raw_material_id": competing_raw_material_id, "percentage": "100", "variant_id": "",
+                },
                 headers=headers, max_redirects=0,
             )
             formula_rows = db.table("product_formula_lines").select("raw_material_id,percent_in_formula")\
                 .eq("product_id", product_id).execute().data or []
             check("Bab II form saves formula through transactional RPC",
                   saved.status == 303 and len(formula_rows) == 1
-                  and formula_rows[0]["raw_material_id"] == raw_material_id
+                  and formula_rows[0]["raw_material_id"] == competing_raw_material_id
                   and str(formula_rows[0]["percent_in_formula"]) == "100")
 
             stage = "soft-delete/formula race and rejected transaction"
-            new_lines = [{"raw_material_id": competing_raw_material_id,
+            new_lines = [{"raw_material_id": raw_material_id,
                           "percent_in_formula": "100", "variant_id": None}]
             def race_delete():
                 return db.table("products").update({
@@ -193,8 +195,8 @@ def main() -> int:
             check("concurrent soft-delete/formula race leaves a consistent serialized result",
                   bool(final_product["is_deleted"]) and len(final_lines) == 1
                   and final_lines[0]["raw_material_id"] in {raw_material_id, competing_raw_material_id}
-                  and ((rpc_error is None and final_lines[0]["raw_material_id"] == competing_raw_material_id)
-                       or (rpc_error is not None and final_lines[0]["raw_material_id"] == raw_material_id)))
+                  and ((rpc_error is None and final_lines[0]["raw_material_id"] == raw_material_id)
+                       or (rpc_error is not None and final_lines[0]["raw_material_id"] == competing_raw_material_id)))
             try:
                 db.rpc("replace_product_formula", {
                     "p_product_id": product_id,

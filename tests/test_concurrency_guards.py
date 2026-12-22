@@ -11,6 +11,7 @@ in-memory yang thread-safe. Dijalankan: python tests/test_concurrency_guards.py
 """
 import asyncio
 import inspect
+import io
 import os
 import sys
 import threading
@@ -436,7 +437,9 @@ def test_p2_1_product_conflict_stops_text_and_formula_save():
     fn = app.routes[("POST", "/products/{product_id}/edit")]
     class Upload:
         filename = "replacement.pdf"
-        async def read(self, _limit=-1): return b"%PDF-1.4\nvalid"
+        def __init__(self): self.file = io.BytesIO(b"%PDF-1.4\nvalid")
+        async def read(self, limit=-1): return self.file.read(limit)
+        async def seek(self, pos): return self.file.seek(pos)
     orig_upload, orig_url, orig_clean = pr.object_store.upload_pdf, pr.object_store.public_url, pr.product_files.remove_unreferenced_object
     cleaned = []
     pr.object_store.upload_pdf = lambda *a, **k: None
@@ -475,17 +478,116 @@ def test_p3_2_validate_all_pdfs_before_any_upload_on_413():
     from app.products_routes import _read_validated_pdf_uploads
     from app.file_validation import MAX_PDF_SIZE
     class Upload:
-        def __init__(self, name, data): self.filename, self.data = name, data
-        async def read(self, limit=-1): return self.data[:limit]
+        def __init__(self, name, data): self.filename, self.file = name, io.BytesIO(data)
+        async def read(self, limit=-1): return self.file.read(limit)
+        async def seek(self, pos): return self.file.seek(pos)
     uploads = {
         "first": Upload("valid.pdf", b"%PDF-1.4\nvalid"),
         "last": Upload("oversize.pdf", b"%PDF-1.4\n" + b"x" * (MAX_PDF_SIZE + 1)),
     }
     validated, failure = asyncio.run(_read_validated_pdf_uploads(uploads))
-    upload_count = 0  # Storage is entered only by the caller after this pass succeeds.
     check("P3-2 seluruh file dibaca dan validasi size menghasilkan HTTP 413",
           failure is not None and failure[0] == 413 and validated == {}, repr(failure))
-    check("P3-2 validasi gagal sebelum jalur upload storage", upload_count == 0)
+    check("P3-2 valid PDF rewind setelah melewati validasi awal",
+          uploads["first"].file.tell() == 0)
+
+
+def test_p3_1_cancel_claim_timestamp_offsets_compare_as_same_instant():
+    from app.admin_users_routes import _same_instant
+    check("P3-1 timestamp WIB dan UTC mewakili instant sama",
+          _same_instant("2026-12-22T12:00:00+07:00", "2026-12-22T05:00:00Z"))
+    check("P3-1 timestamp berbeda tetap dianggap klaim berbeda",
+          not _same_instant("2026-12-22T12:00:00+07:00", "2026-12-22T05:00:01Z"))
+
+
+def test_p3_2_update_handler_does_not_upload_before_all_files_validate():
+    import app.products_routes as pr
+    pid = "product-validate-all"
+    db = MemDB({"products": [{
+        "id": pid, "nama_produk": "Before", "perusahaan": "PT Erfi", "is_deleted": False,
+        "updated_at": "t0", "analisa_produk_jadi_file_url": None,
+    }]})
+    app = FakeApp()
+    pr.register_products_routes(
+        app, get_current_user=lambda: None, supabase=db,
+        templates=SimpleNamespace(TemplateResponse=lambda **kw: kw),
+        log_activity=lambda *a, **k: None, compute_status_na=lambda *a, **k: {},
+        get_company_info=lambda p: {}, format_date_id=lambda d: str(d or ""),
+        get_ed_notification_count=lambda: 0, COMPANY_INFO={}, slugify=lambda v: str(v),
+        _resolve_variant_components=lambda *a, **k: [], _flag_bahan_aktif=lambda *a, **k: False,
+        _build_diff_changes=lambda *a, **k: [], _logo_render_width=lambda *a, **k: 100,
+        _pdf_link_callback=lambda u, r: u,
+    )
+    class Upload:
+        def __init__(self, name, data): self.filename, self.file = name, io.BytesIO(data)
+        async def read(self, limit=-1): return self.file.read(limit)
+        async def seek(self, pos): return self.file.seek(pos)
+    uploaded, cleaned = [], []
+    fail_upload_at = {"index": None}
+    orig_upload, orig_url = pr.object_store.upload_pdf, pr.object_store.public_url
+    orig_clean, orig_cas = pr.product_files.remove_unreferenced_object, pr.product_files.conditional_file_update
+    def storage_upload(*a, **k):
+        uploaded.append(a)
+        if fail_upload_at["index"] == len(uploaded):
+            raise RuntimeError("injected storage failure")
+    pr.object_store.upload_pdf = storage_upload
+    pr.object_store.public_url = lambda bucket, path, **k: f"https://example.test/{path}"
+    pr.product_files.remove_unreferenced_object = lambda *a: cleaned.append(a[2:]) or True
+    good, bad = Upload("good.pdf", b"%PDF-1.4\nvalid"), Upload("bad.pdf", b"not a pdf")
+    kwargs = {
+        "request": SimpleNamespace(cookies={}, headers={}, url=SimpleNamespace(path="/"), client=None),
+        "product_id": pid, "nama_produk": "Requested", "perusahaan": "PT Erfi",
+        "nama_customer": None, "sediaan": None, "warna": None, "netto": None, "kemasan": None,
+        "no_na_produk": None, "status_na": "aktif", "tanggal_aktif_na": None, "acc_sampel": None,
+        "tanggal_text_design": None, "teks_marketing": None, "cara_pakai": None, "peringatan": None,
+        "penyimpanan": None, "status_progress": "R&D / Sample Phase", "brand_id": None,
+        "no_notifikasi_file": None, "cara_pembuatan_file": None, "sistem_penomoran_batch_file": None,
+        "analisa_produk_jadi_file": good, "spek_produk_jadi_file": None, "spek_pengemas_file": None,
+        "laporan_uji_sig_file": None, "protokol_stabilitas_file": None, "hasil_stabilitas_file": None,
+        "laporan_keamanan_file": None, "monitoring_efek_samping_file": None, "data_klaim_file": bad,
+        "desain_primer_file": None, "desain_sekunder_file": None,
+        "formula_submitted": None, "raw_material_id": [], "percentage": [], "variant_id": [],
+        "current_user": make_admin_user(),
+    }
+    try:
+        response = asyncio.run(app.routes[("POST", "/products/{product_id}/edit")](**kwargs))
+        check("P3-2 invalid second PDF causes zero actual storage calls", uploaded == [])
+        check("P3-2 invalid second PDF leaves product unchanged",
+              db.tables["products"][0]["nama_produk"] == "Before")
+
+        uploaded.clear()
+        from app.file_validation import MAX_PDF_SIZE
+        kwargs["data_klaim_file"] = Upload("oversize.pdf", b"%PDF-1.4\n" + b"x" * (MAX_PDF_SIZE + 1))
+        from fastapi import HTTPException
+        try:
+            asyncio.run(app.routes[("POST", "/products/{product_id}/edit")](**kwargs))
+            oversize_code = None
+        except HTTPException as exc:
+            oversize_code = exc.status_code
+        check("P3-2 valid first plus oversize second returns 413 before storage",
+              oversize_code == 413 and uploaded == [])
+
+        uploaded.clear()
+        fail_upload_at["index"] = 2
+        kwargs["analisa_produk_jadi_file"] = Upload("first.pdf", b"%PDF-1.4\nfirst")
+        kwargs["data_klaim_file"] = Upload("second.pdf", b"%PDF-1.4\nsecond")
+        response = asyncio.run(app.routes[("POST", "/products/{product_id}/edit")](**kwargs))
+        check("P3-4 failing second storage upload is reached after first", len(uploaded) == 2)
+        check("P3-4 failed multi-upload cleans tracked new objects safely", len(cleaned) == 2, repr(cleaned))
+        check("P3-4 failed multi-upload does not write product DB", db.tables["products"][0]["nama_produk"] == "Before")
+
+        uploaded.clear()
+        cleaned.clear()
+        fail_upload_at["index"] = None
+        def ambiguous_cas(*_a, **_k): raise TimeoutError("database outcome unknown")
+        pr.product_files.conditional_file_update = ambiguous_cas
+        response = asyncio.run(app.routes[("POST", "/products/{product_id}/edit")](**kwargs))
+        check("P3-4 ambiguous DB result preserves newly uploaded objects", len(uploaded) == 2 and cleaned == [])
+        check("P3-4 ambiguous DB result returns non-success response", "error_msg" in response.headers.get("set-cookie", ""))
+    finally:
+        pr.object_store.upload_pdf, pr.object_store.public_url = orig_upload, orig_url
+        pr.product_files.remove_unreferenced_object, pr.product_files.conditional_file_update = orig_clean, orig_cas
+    check("P3-4 ambiguous DB response has route redirect status", response.status_code == 303)
 
 
 def test_p2_3_remove_replaced_never_touches_foreign_or_kept():

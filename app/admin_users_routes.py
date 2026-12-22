@@ -46,6 +46,23 @@ def _auth_api_status(exc: Exception) -> int | None:
     return exc.status if isinstance(exc, AuthApiError) else None
 
 
+def _same_instant(left, right) -> bool:
+    """Compare timestamptz values as instants, independent of returned offset."""
+    def parse(value):
+        if isinstance(value, datetime):
+            dt = value
+        else:
+            raw = str(value or "").strip()
+            if raw.endswith("Z"):
+                raw = raw[:-1] + "+00:00"
+            dt = datetime.fromisoformat(raw)
+        return dt.replace(tzinfo=timezone.utc) if dt.tzinfo is None else dt.astimezone(timezone.utc)
+    try:
+        return parse(left) == parse(right)
+    except (TypeError, ValueError):
+        return False
+
+
 def _read_cancel_claim(supabase, uid: str, claim_id: str) -> dict | None:
     rows = (
         supabase.table("profiles")
@@ -159,7 +176,7 @@ def _delete_claimed_profile(supabase, uid: str, claim_id: str, auth_started_at: 
     row = rows[0]
     if (row.get("status") == STATUS_CANCELLING
             and row.get("cancel_claim_id") == claim_id
-            and row.get("cancel_auth_started_at") == auth_started_at):
+            and _same_instant(row.get("cancel_auth_started_at"), auth_started_at)):
         return "ambiguous"
     return "lost"
 
@@ -1196,6 +1213,9 @@ def register_admin_users_routes(
                 request=request, outcome="rejected",
             )
             return RedirectResponse(url="/admin/users?status=cancel_in_progress", status_code=303)
+        # Use the database's canonical timestamptz representation for subsequent
+        # PostgREST filters; deployments may return UTC while the app sent WIB.
+        auth_started_at = started.data[0].get("cancel_auth_started_at") or auth_started_at
 
         try:
             # supabase 2.31.0 documents a successful delete_user() as None
@@ -1250,7 +1270,7 @@ def register_admin_users_routes(
             current = remaining[0]
             if (current.get("status") != STATUS_CANCELLING
                     or current.get("cancel_claim_id") != claim_token
-                    or current.get("cancel_auth_started_at") != auth_started_at):
+                    or not _same_instant(current.get("cancel_auth_started_at"), auth_started_at)):
                 partial_failure = True
                 cascade_note = "akun Auth terhapus tetapi klaim profil berubah; cleanup tidak menyentuh klaim lain"
             else:
