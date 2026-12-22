@@ -78,6 +78,26 @@
             <span><i class="fa-solid fa-circle-check mr-2 text-emerald-600"></i> Undangan dibatalkan. Akun user dihapus permanen.</span>
             <button onclick="this.parentElement.remove()" class="text-emerald-500 hover:text-emerald-700"><i class="fa-solid fa-xmark"></i></button>
         </div>
+        {% elif request.query_params.get('status') == 'cancel_unknown' %}
+        <div class="bg-amber-50 border border-amber-200 text-amber-800 px-4 py-3 rounded-lg text-sm flex items-center justify-between">
+            <span><i class="fa-solid fa-triangle-exclamation mr-2 text-amber-600"></i> Hasil operasi Auth belum pasti. Status tetap cancelling; gunakan Rekonsiliasi setelah operasi Auth selesai.</span>
+            <button onclick="this.parentElement.remove()" class="text-amber-500 hover:text-amber-700"><i class="fa-solid fa-xmark"></i></button>
+        </div>
+        {% elif request.query_params.get('status') == 'cancel_in_progress' %}
+        <div class="bg-sky-50 border border-sky-200 text-sky-800 px-4 py-3 rounded-lg text-sm flex items-center justify-between">
+            <span><i class="fa-solid fa-circle-info mr-2 text-sky-600"></i> Pembatalan akun ini sudah diklaim proses lain dan tidak dijalankan ulang.</span>
+            <button onclick="this.parentElement.remove()" class="text-sky-500 hover:text-sky-700"><i class="fa-solid fa-xmark"></i></button>
+        </div>
+        {% elif request.query_params.get('status') == 'cancel_reconciled' %}
+        <div class="bg-emerald-50 border border-emerald-200 text-emerald-800 px-4 py-3 rounded-lg text-sm flex items-center justify-between">
+            <span><i class="fa-solid fa-circle-check mr-2 text-emerald-600"></i> Auth sudah tidak ada dan profil cancelling berhasil dibersihkan.</span>
+            <button onclick="this.parentElement.remove()" class="text-emerald-500 hover:text-emerald-700"><i class="fa-solid fa-xmark"></i></button>
+        </div>
+        {% elif request.query_params.get('status') == 'cancel_still_exists' %}
+        <div class="bg-amber-50 border border-amber-200 text-amber-800 px-4 py-3 rounded-lg text-sm flex items-center justify-between">
+            <span><i class="fa-solid fa-triangle-exclamation mr-2 text-amber-600"></i> Akun Auth masih ada. Status cancelling dipertahankan dan penghapusan tidak diulang.</span>
+            <button onclick="this.parentElement.remove()" class="text-amber-500 hover:text-amber-700"><i class="fa-solid fa-xmark"></i></button>
+        </div>
         {% elif request.query_params.get('error') == 'invite_not_configured' %}
         <div class="bg-rose-50 border border-rose-200 text-rose-800 px-4 py-3 rounded-lg text-sm flex items-center justify-between">
             <span><i class="fa-solid fa-circle-xmark mr-2 text-rose-600"></i> URL aplikasi belum dikonfigurasi (APP_BASE_URL). Hubungi pemilik sistem.</span>
@@ -267,7 +287,8 @@
                         <tbody class="divide-y divide-gray-100">
                             {% for u in users %}
                             {% set is_pending = (status_col_present and u.status in ('pending', 'cancelling')) %}
-                            <tr class="hover:bg-gray-50/50 transition-colors user-row {% if is_pending %}row-pending{% endif %}" data-user-id="{{ u.id }}" data-presence-status="{{ u.presence_status }}" data-status="{{ 'pending' if is_pending else (u.status if status_col_present else 'active') }}">
+                            {% set is_cancelling = (status_col_present and u.status == 'cancelling') %}
+                            <tr class="hover:bg-gray-50/50 transition-colors user-row {% if is_pending %}row-pending{% endif %}" data-user-id="{{ u.id }}" data-presence-status="{{ u.presence_status }}" data-status="{{ u.status if status_col_present else 'active' }}">
                                 <td class="p-3 font-medium text-gray-900">
                                     <div class="flex items-center gap-2">
                                         <div class="relative">
@@ -286,7 +307,10 @@
                                     </div>
                                 </td>
                                 <td class="p-3">
-                                    {% if is_pending %}
+                                    {% if is_cancelling %}
+                                    <span class="presence-badge inline-flex items-center gap-1.5 px-2 py-0.5 text-xs font-semibold rounded-full bg-amber-50 text-amber-700 border border-amber-200"><span class="w-1.5 h-1.5 rounded-full bg-amber-500 animate-pulse"></span> Cancelling</span>
+                                    <p class="presence-label text-[11px] text-amber-700 mt-0.5">Menunggu hasil penghapusan Auth atau rekonsiliasi</p>
+                                    {% elif is_pending %}
                                     <span class="presence-badge inline-flex items-center gap-1.5 px-2 py-0.5 text-xs font-semibold rounded-full bg-purple-50 text-purple-700 border border-purple-200">
                                         <span class="w-1.5 h-1.5 rounded-full bg-purple-500"></span> Pending
                                     </span>
@@ -326,8 +350,14 @@
                                 </td>
                                 <td class="p-3 text-right">
                                     <div class="flex items-center justify-end gap-1.5">
-                                        {% if is_pending %}
-                                        <!-- User pending: hanya aksi resend & cancel -->
+                                        {% if is_cancelling %}
+                                        <form action="/admin/users/reconcile-cancel" method="POST" class="inline" onsubmit='return confirm("Periksa hasil operasi Auth untuk " + {{ u.full_name | tojson }} + "? Akun Auth tidak akan dihapus ulang.");'>
+                                            <input type="hidden" name="target_uid" value="{{ u.id }}">
+                                            <button type="submit" title="Rekonsiliasi status pembatalan" class="px-2 py-1 text-xs font-medium text-sky-700 bg-sky-50 hover:bg-sky-100 border border-sky-200 rounded transition cursor-pointer"><i class="fa-solid fa-arrows-rotate"></i></button>
+                                        </form>
+                                        <p class="w-full text-[10px] text-amber-700 mt-1 leading-snug">Rekonsiliasi tidak mengulang penghapusan Auth.</p>
+                                        {% elif is_pending %}
+                                        <!-- User pending: aksi kirim ulang dan batalkan -->
                                         <form action="/admin/users/resend-invite" method="POST" class="inline" onsubmit='return confirm("Kirim ulang undangan ke " + {{ u.full_name | tojson }} + "? Tautan lama otomatis tidak berlaku.");'>
                                             <input type="hidden" name="target_uid" value="{{ u.id }}">
                                             <button type="submit" title="Kirim Ulang Undangan"
@@ -441,7 +471,7 @@
                 document.querySelectorAll('.user-row').forEach(function (row) {
                     var presenceStatus = row.getAttribute('data-presence-status') || 'offline';
                     var status = row.getAttribute('data-status') || 'active';
-                    var isPending = status === 'pending';
+                    var isPending = status === 'pending' || status === 'cancelling';
                     var show;
                     if (currentFilter === 'all') {
                         show = true;

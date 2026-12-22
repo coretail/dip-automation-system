@@ -10,6 +10,7 @@ from zoneinfo import ZoneInfo
 
 from fastapi import Depends, File, Form, HTTPException, Request, UploadFile
 from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse, Response
+from starlette.concurrency import run_in_threadpool
 
 from app import batch_coding_pdf
 from app.efek_samping import (
@@ -18,7 +19,6 @@ from app.efek_samping import (
     EFEK_PERIOD,
     _efek_samping_meta,
     delete_efek_samping_report,
-    publish_efek_samping_pdf,
     upload_efek_samping_pdf,
 )
 from app import object_store
@@ -33,6 +33,20 @@ from app.offload import offload_blocking
 from app import product_files
 
 WIB = ZoneInfo("Asia/Jakarta")
+
+
+async def _read_validated_pdf_uploads(upload_items: dict) -> tuple[dict, tuple[int, str] | None]:
+    """Read and validate every submitted PDF before any storage upload starts."""
+    validated = {}
+    for key, file_obj in upload_items.items():
+        if not file_obj or not file_obj.filename:
+            continue
+        file_bytes = await file_obj.read(MAX_PDF_SIZE + 1)
+        validation_error = validate_pdf_bytes(file_bytes, file_obj.filename)
+        if validation_error:
+            return {}, (413 if len(file_bytes) > MAX_PDF_SIZE else 400, validation_error)
+        validated[key] = file_bytes
+    return validated, None
 
 # --- Aturan total persentase formula Bab 2 ---------------------------------
 # Total persentase formula HARUS tepat 100.0000%. Aturan yang sama sudah ada di
@@ -1434,6 +1448,33 @@ def register_products_routes(
                 set_flash_cookie(response, "error_msg", upload_error)
                 return response
 
+        file_mappings = {
+            "cara_pembuatan_file_url": (cara_pembuatan_file, "cara_pembuatan"),
+            "sistem_penomoran_batch_file_url": (sistem_penomoran_batch_file, "sistem_penomoran_batch"),
+            "analisa_produk_jadi_file_url": (analisa_produk_jadi_file, "analisa_produk_jadi"),
+            "spek_produk_jadi_file_url": (spek_produk_jadi_file, "spek_produk_jadi"),
+            "spek_pengemas_file_url": (spek_pengemas_file, "spek_pengemas"),
+            "laporan_uji_sig_file_url": (laporan_uji_sig_file, "laporan_uji_sig"),
+            "protokol_stabilitas_file_url": (protokol_stabilitas_file, "protokol_stabilitas"),
+            "hasil_stabilitas_file_url": (hasil_stabilitas_file, "hasil_stabilitas"),
+            "laporan_keamanan_file_url": (laporan_keamanan_file, "laporan_keamanan"),
+            "data_klaim_file_url": (data_klaim_file, "data_klaim"),
+            "desain_primer_file_url": (desain_primer_file, "desain_primer"),
+            "desain_sekunder_file_url": (desain_sekunder_file, "desain_sekunder"),
+        }
+        # Validasi SEMUA PDF sebelum upload pertama. Ini mencegah file valid
+        # terdahulu tertinggal bila PDF berikutnya melanggar batas/format.
+        upload_items = {"no_notifikasi_file_url": no_notifikasi_file}
+        upload_items.update({db_col: file_obj for db_col, (file_obj, _suffix) in file_mappings.items()})
+        validated_files, validation_failure = await _read_validated_pdf_uploads(upload_items)
+        if validation_failure:
+            status_code, validation_error = validation_failure
+            if status_code == 413:
+                raise HTTPException(status_code=413, detail=validation_error)
+            response = RedirectResponse(url=f"/products/{product_id}/edit", status_code=303)
+            set_flash_cookie(response, "error_msg", validation_error)
+            return response
+
         update_payload = {
             "nama_produk": nama_produk,
             "perusahaan": perusahaan,
@@ -1455,28 +1496,23 @@ def register_products_routes(
             "brand_id": brand_id if brand_id else None
         }
 
-        # Objek yang BARU diunggah pada request ini (bucket, path). Dipakai untuk
-        # membersihkan objek baru bila penyimpanan URL kalah konflik (P2-3).
-        new_objects: list[tuple[str, str]] = []
+        # Objek baru disimpan bersama kolom dan URL agar cleanup hanya berjalan
+        # setelah query memastikan tidak ada row DB yang menunjuknya.
+        new_objects: list[tuple[str, str, str, str]] = []
 
-        async def process_pdf_upload(file_obj, path_suffix, bucket_name="raw-material-docs"):
-            if file_obj and file_obj.filename:
+        def process_pdf_upload(file_bytes, db_col, path_suffix, bucket_name="raw-material-docs"):
+            if file_bytes is not None:
                 try:
-                    file_bytes = await file_obj.read()
-
-                    _err = validate_pdf_bytes(file_bytes, "File")
-                    if _err:
-                        # Preserve 413 for size-related errors
-                        if "terlalu besar" in _err:
-                            raise HTTPException(status_code=413, detail=_err)
-                        raise HTTPException(status_code=400, detail=_err)
-
                     # Path UNIK per upload (bukan products/{id}/{suffix}.pdf tetap):
                     # penghapusan file lama tidak bisa mengenai file yang baru ini.
                     path = product_files.versioned_path(product_id, path_suffix)
+                    uploaded_url = object_store.public_url(bucket_name, path, client=supabase)
+                    # Catat path sebelum operasi jaringan: respons upload yang
+                    # timeout mungkin tetap sudah menulis objek. Cleanup hanya
+                    # akan menghapusnya bila query DB memastikan URL tak dipakai.
+                    new_objects.append((bucket_name, path, db_col, uploaded_url))
                     object_store.upload_pdf(bucket_name, path, file_bytes, upsert=False, client=supabase)
-                    new_objects.append((bucket_name, path))
-                    return object_store.public_url(bucket_name, path, client=supabase)
+                    return uploaded_url
                 except HTTPException:
                     raise
                 except Exception as e:
@@ -1487,107 +1523,104 @@ def register_products_routes(
                             status_code=413,
                             detail=f"Ukuran file terlalu besar! Maksimal ukuran file adalah 10 MB. Silakan kompres PDF Anda terlebih dahulu."
                         )
-                    print(f"Gagal upload {path_suffix} produk {product_id}: {e}")
+                    raise HTTPException(status_code=502, detail="Storage menolak upload PDF.") from e
             return None
+
+        def cleanup_new_objects():
+            for bucket, path, column, url in new_objects:
+                product_files.remove_unreferenced_object(supabase, bucket, path, column, url)
 
         # Upload Bab 1
         try:
-            no_notif_url = await process_pdf_upload(no_notifikasi_file, "no_notifikasi", bucket_name="legal-documents")
+            no_notif_url = await run_in_threadpool(
+                process_pdf_upload, validated_files.get("no_notifikasi_file_url"),
+                "no_notifikasi_file_url", "no_notifikasi", bucket_name="legal-documents",
+            )
             if no_notif_url: update_payload["no_notifikasi_file_url"] = no_notif_url
         except HTTPException as he:
             if he.status_code == 413:
+                cleanup_new_objects()
                 raise he
-            print(f"Gagal upload no_notifikasi produk {product_id}: {he}")
+            cleanup_new_objects()
+            log_activity(current_user, "update", "product", product_id, nama_produk,
+                         [{"field": "File No. Notifikasi", "note": "upload gagal sebelum penyimpanan DB"}],
+                         request=request, outcome="failed")
+            response = RedirectResponse(url=edit_url, status_code=303)
+            set_flash_cookie(response, "error_msg", "Gagal mengunggah PDF. Tidak ada perubahan produk yang disimpan.")
+            return response
 
         # Upload Map File Bab 3 & Bab 4
-        file_mappings = {
-            # Bab 3
-            "cara_pembuatan_file_url": (cara_pembuatan_file, "cara_pembuatan"),
-            "sistem_penomoran_batch_file_url": (sistem_penomoran_batch_file, "sistem_penomoran_batch"),
-            "analisa_produk_jadi_file_url": (analisa_produk_jadi_file, "analisa_produk_jadi"),
-            "spek_produk_jadi_file_url": (spek_produk_jadi_file, "spek_produk_jadi"),
-            "spek_pengemas_file_url": (spek_pengemas_file, "spek_pengemas"),
-            "laporan_uji_sig_file_url": (laporan_uji_sig_file, "laporan_uji_sig"),
-            "protokol_stabilitas_file_url": (protokol_stabilitas_file, "protokol_stabilitas"),
-            "hasil_stabilitas_file_url": (hasil_stabilitas_file, "hasil_stabilitas"),
-            # Bab 4
-            "laporan_keamanan_file_url": (laporan_keamanan_file, "laporan_keamanan"),
-            "data_klaim_file_url": (data_klaim_file, "data_klaim"),
-            "desain_primer_file_url": (desain_primer_file, "desain_primer"),
-            "desain_sekunder_file_url": (desain_sekunder_file, "desain_sekunder"),
-        }
-
         for db_col, (file_obj, key_suffix) in file_mappings.items():
             try:
-                uploaded_url = await process_pdf_upload(file_obj, key_suffix)
+                uploaded_url = await run_in_threadpool(
+                    process_pdf_upload, validated_files.get(db_col), db_col, key_suffix
+                )
                 if uploaded_url:
                     update_payload[db_col] = uploaded_url
             except HTTPException as he:
                 if he.status_code == 413:
+                    cleanup_new_objects()
                     raise he
-                print(f"Gagal upload {key_suffix} produk {product_id}: {he}")
+                cleanup_new_objects()
+                log_activity(current_user, "update", "product", product_id, nama_produk,
+                             [{"field": key_suffix, "note": "upload gagal sebelum penyimpanan DB"}],
+                             request=request, outcome="failed")
+                response = RedirectResponse(url=edit_url, status_code=303)
+                set_flash_cookie(response, "error_msg", "Gagal mengunggah PDF. Tidak ada perubahan produk yang disimpan.")
+                return response
 
-        # Kolom URL PDF yang DIGANTI pada request ini + nilai lama saat dibaca.
-        # Penyimpanan bersyarat pada nilai lama mencegah menimpa file yang
-        # diganti/dihapus request lain di antara pembacaan dan penulisan.
-        replaced_files = {
-            col: old_product.get(col)
-            for col in update_payload
-            if col in product_files.PRODUCT_PDF_URL_COLUMNS
-        }
-        file_conflict = False
-        applied_payload = update_payload
-
+        efek_path = None
         if efek_pdf is not None:
             try:
-                path, uploaded_url = upload_efek_samping_pdf(supabase, old_product["id"], efek_pdf)
-            except Exception:
+                efek_path, uploaded_url = upload_efek_samping_pdf(supabase, old_product["id"], efek_pdf)
+                new_objects.append(("raw-material-docs", efek_path, EFEK_PDF_URL, uploaded_url))
+            except Exception as exc:
+                cleanup_new_objects()
+                log_activity(current_user, "update", "product", product_id, nama_produk,
+                             [{"field": "File Monitoring Efek Samping", "note": "gagal diunggah; tidak ada perubahan DB"}],
+                             request=request, outcome="failed")
                 response = RedirectResponse(url=bab4_url, status_code=303)
                 set_flash_cookie(response, "error_msg", "Gagal mengunggah PDF laporan efek samping.")
                 return response
             update_payload.update({EFEK_PDF_URL: uploaded_url, EFEK_PERIOD: None})
-            try:
-                updated = publish_efek_samping_pdf(
-                    supabase, old_product, update_payload, path, extra_fields=tuple(replaced_files)
-                )
-            except Exception:
-                response = RedirectResponse(url=bab4_url, status_code=303)
-                set_flash_cookie(response, "error_msg", "Status penyimpanan PDF belum terkonfirmasi. Periksa Bab 4.")
-                return response
-            if not updated:
-                # Update tidak diterapkan: objek baru kolom lain tidak direferensikan siapa pun.
-                for _bucket, _path in new_objects:
-                    product_files.remove_object(supabase, _bucket, _path)
-                response = RedirectResponse(url=bab4_url, status_code=303)
-                set_flash_cookie(response, "error_msg", EFEK_CONFLICT)
-                return response
-            for _col, _old_url in replaced_files.items():
-                if _old_url != update_payload.get(_col):
-                    product_files.remove_replaced_object(supabase, product_id, _old_url)
-            edit_url = f"{bab4_url}&record_efek_period=1"
-        elif replaced_files:
-            # UPDATE bersyarat: kolom file yang diganti harus masih bernilai sama
-            # dengan saat dibaca. Respons hilang (exception) tidak membuktikan
-            # gagal, jadi objek baru dipertahankan dan error diteruskan.
+
+        replaced_files = {
+            col: old_product.get(col)
+            for col in update_payload
+            if col in product_files.PRODUCT_PDF_URL_COLUMNS or col == EFEK_PDF_URL
+        }
+        # CAS berlaku untuk SELURUH payload (field teks, PDF, dan updated_at),
+        # serta helper selalu menambahkan is_deleted=false. Konflik menghentikan
+        # request sebelum formula RPC dan sebelum audit sukses.
+        expected_product = {col: old_product.get(col) for col in update_payload}
+        if "updated_at" in old_product:
+            expected_product["updated_at"] = old_product.get("updated_at")
+        try:
             updated = product_files.conditional_file_update(
-                supabase, product_id, update_payload, replaced_files
+                supabase, product_id, update_payload, expected_product
             )
-            if updated:
-                for _col, _old_url in replaced_files.items():
-                    if _old_url != update_payload.get(_col):
-                        product_files.remove_replaced_object(supabase, product_id, _old_url)
-            else:
-                # Konflik: file diganti/dihapus request lain. Simpan field teks
-                # seperti biasa, TANPA kolom file, dan buang objek yang baru
-                # diunggah (path unik, tidak dipakai siapa pun).
-                file_conflict = True
-                applied_payload = {k: v for k, v in update_payload.items() if k not in replaced_files}
-                if applied_payload:
-                    supabase.table("products").update(applied_payload).eq("id", product_id).execute()
-                for _bucket, _path in new_objects:
-                    product_files.remove_object(supabase, _bucket, _path)
-        else:
-            supabase.table("products").update(update_payload).eq("id", product_id).execute()
+        except Exception as exc:  # hasil tulis DB belum pasti, objek harus dipertahankan
+            log_activity(current_user, "update", "product", product_id, nama_produk,
+                         [{"field": "Penyimpanan", "note": "hasil UPDATE belum terkonfirmasi; tidak ada cleanup objek baru"}],
+                         request=request, outcome="failed")
+            response = RedirectResponse(url=edit_url, status_code=303)
+            set_flash_cookie(response, "error_msg", "Status penyimpanan belum terkonfirmasi. Muat ulang produk sebelum mencoba lagi.")
+            return response
+        if not updated:
+            cleanup_new_objects()
+            log_activity(current_user, "update", "product", product_id, nama_produk,
+                         [{"field": "Penyimpanan", "note": "dibatalkan: produk berubah atau sudah dihapus; tidak ada bagian request yang disimpan"}],
+                         request=request, outcome="rejected")
+            response = RedirectResponse(url=edit_url, status_code=303)
+            set_flash_cookie(response, "error_msg", "Produk berubah atau sudah dihapus saat disimpan. Muat ulang halaman; data dan formula pada request ini tidak disimpan.")
+            return response
+
+        for col, old_url in replaced_files.items():
+            if old_url and old_url != update_payload.get(col):
+                product_files.remove_replaced_object(supabase, product_id, old_url)
+        applied_payload = update_payload
+        if efek_pdf is not None:
+            edit_url = f"{bab4_url}&record_efek_period=1"
 
         # --- Simpan Susunan Formula Bab 2 lewat fungsi transaksi Postgres ---
         # Jalur TULIS SATU-SATUNYA untuk formula Bab 2:
@@ -1713,16 +1746,6 @@ def register_products_routes(
                          product_changes, request=request)
 
         response = RedirectResponse(url=edit_url, status_code=303)
-        if file_conflict:
-            product_changes_note = {"field": "File PDF", "note": "tidak disimpan: file sudah diubah proses lain"}
-            log_activity(current_user, "update", "product", product_id, nama_produk,
-                         [product_changes_note], request=request, outcome="failed")
-            set_flash_cookie(
-                response, "warning_msg",
-                f"Data produk '{nama_produk}' disimpan, tetapi file PDF yang Anda unggah TIDAK disimpan "
-                "karena file tersebut sudah diubah proses lain. Muat ulang halaman lalu unggah ulang.",
-            )
-            return response
         set_flash_cookie(response, "success_msg", f"Data & dokumen DIP produk '{nama_produk}' berhasil diperbarui!")
         return response
 

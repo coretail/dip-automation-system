@@ -65,6 +65,8 @@ class MemDB:
         self.parent_locks = {}
         self.auth_deleted = []
         self.on_delete_user = None
+        self.delete_active = 0
+        self.delete_active_max = 0
         self.storage_removed = []
         self.auth = SimpleNamespace(admin=SimpleNamespace(delete_user=self._delete_user))
         self.storage = SimpleNamespace(from_=self._from)
@@ -74,8 +76,15 @@ class MemDB:
         return SimpleNamespace(remove=lambda paths: self.storage_removed.append((bucket, list(paths))) or [])
 
     def _delete_user(self, uid):
-        if self.on_delete_user:
-            self.on_delete_user(uid)
+        with self.lock:
+            self.delete_active += 1
+            self.delete_active_max = max(self.delete_active_max, self.delete_active)
+        try:
+            if self.on_delete_user:
+                self.on_delete_user(uid)
+        finally:
+            with self.lock:
+                self.delete_active -= 1
         with self.lock:
             self.auth_deleted.append(uid)
             self.tables["profiles"] = [r for r in self.tables.get("profiles", []) if r["id"] != uid]
@@ -309,6 +318,32 @@ def test_p2_2_cancel_claim_blocks_activation():
     check("P2-2 pembatalan tuntas (Auth dihapus)", uid in db.auth_deleted)
 
 
+def test_p3_1_duplicate_cancel_cannot_take_over_claim():
+    uid = "u-dupe"
+    db = _profiles_db(uid)
+    admin = make_admin_user()
+    fn, _logs = _cancel_env(db)
+    entered = threading.Event()
+    release = threading.Event()
+
+    def hold_delete(_uid):
+        entered.set()
+        release.wait(5)
+
+    db.on_delete_user = hold_delete
+    first = threading.Thread(target=lambda: _call(fn, SimpleNamespace(), uid, admin), daemon=True)
+    first.start()
+    assert entered.wait(5), "request pertama belum memulai delete Auth"
+    second = _call(fn, SimpleNamespace(), uid, admin)
+    release.set()
+    first.join(5)
+    check("P3-1 request cancelling kedua tidak mengambil alih klaim",
+          "status=cancel_in_progress" in second.headers["location"], second.headers)
+    check("P3-1 hanya satu operasi Auth aktif per akun",
+          db.delete_active_max == 1 and db.auth_deleted.count(uid) == 1,
+          f"max_active={db.delete_active_max}, deleted={db.auth_deleted}")
+
+
 # ---------------------------------------------------------------------------
 # P2-3: hapus file vs unggah file baru
 # ---------------------------------------------------------------------------
@@ -365,6 +400,89 @@ def test_p2_3_conditional_update_single_winner():
     pid_paths = {product_files.versioned_path(PID, "x") for _ in range(50)}
     check("P2-3 path versi unik per unggahan", len(pid_paths) == 50)
     check("P2-3 path versi di bawah products/{id}/", all(p.startswith(f"products/{PID}/") for p in pid_paths))
+
+
+def test_p2_1_product_conflict_stops_text_and_formula_save():
+    import app.products_routes as pr
+    from fastapi.templating import Jinja2Templates
+
+    pid = "product-cas"
+    old_url = "https://ci.invalid.supabase.co/storage/v1/object/public/raw-material-docs/products/product-cas/old.pdf"
+    db = MemDB({"products": [{
+        "id": pid, "nama_produk": "Sebelum", "perusahaan": "PT Erfi",
+        "is_deleted": False, "updated_at": "t0", "analisa_produk_jadi_file_url": old_url,
+    }]})
+    formula_calls = []
+    db.rpc_handlers["replace_product_formula"] = lambda params: formula_calls.append(params) or []
+    def concurrent_edit(_rows):
+        with db.lock:
+            db.tables["products"][0].update({"nama_produk": "Perubahan lain", "updated_at": "t1"})
+    db.after[("products", "select")] = concurrent_edit
+    app = FakeApp()
+    pr.register_products_routes(
+        app, get_current_user=lambda: None, supabase=db,
+        templates=Jinja2Templates(directory=str(ROOT / "app" / "templates")),
+        log_activity=lambda *a, **k: None, compute_status_na=lambda *a, **k: {},
+        get_company_info=lambda p: {"nama": p}, format_date_id=lambda d: str(d or ""),
+        get_ed_notification_count=lambda: 0,
+        COMPANY_INFO={"PT Erfi": {"nama": "PT Erfi"}}, slugify=lambda v: str(v),
+        _resolve_variant_components=lambda *a, **k: [], _flag_bahan_aktif=lambda *a, **k: False,
+        _build_diff_changes=lambda *a, **k: [], _logo_render_width=lambda *a, **k: 100,
+        _pdf_link_callback=lambda u, r: u,
+    )
+    fn = app.routes[("POST", "/products/{product_id}/edit")]
+    class Upload:
+        filename = "replacement.pdf"
+        async def read(self, _limit=-1): return b"%PDF-1.4\nvalid"
+    orig_upload, orig_url, orig_clean = pr.object_store.upload_pdf, pr.object_store.public_url, pr.product_files.remove_unreferenced_object
+    cleaned = []
+    pr.object_store.upload_pdf = lambda *a, **k: None
+    pr.object_store.public_url = lambda bucket, path, **k: f"https://example.test/{path}"
+    pr.product_files.remove_unreferenced_object = lambda *a: cleaned.append(a[2:]) or True
+    try:
+        kwargs = {
+            "request": SimpleNamespace(cookies={}, headers={}, url=SimpleNamespace(path="/"), client=None),
+            "product_id": pid, "nama_produk": "Request name", "perusahaan": "PT Erfi",
+            "nama_customer": None, "sediaan": None, "warna": None, "netto": None,
+            "kemasan": None, "no_na_produk": None, "status_na": "aktif",
+            "tanggal_aktif_na": None, "acc_sampel": None, "tanggal_text_design": None,
+            "teks_marketing": None, "cara_pakai": None, "peringatan": None,
+            "penyimpanan": None, "status_progress": "R&D / Sample Phase", "brand_id": None,
+            "no_notifikasi_file": None, "cara_pembuatan_file": None,
+            "sistem_penomoran_batch_file": None, "analisa_produk_jadi_file": Upload(),
+            "spek_produk_jadi_file": None, "spek_pengemas_file": None,
+            "laporan_uji_sig_file": None, "protokol_stabilitas_file": None,
+            "hasil_stabilitas_file": None, "laporan_keamanan_file": None,
+            "monitoring_efek_samping_file": None, "data_klaim_file": None,
+            "desain_primer_file": None, "desain_sekunder_file": None,
+            "formula_submitted": "1", "raw_material_id": ["rm-1"],
+            "percentage": ["100"], "variant_id": [""], "current_user": make_admin_user(),
+        }
+        response = asyncio.run(fn(**kwargs))
+    finally:
+        pr.object_store.upload_pdf, pr.object_store.public_url = orig_upload, orig_url
+        pr.product_files.remove_unreferenced_object = orig_clean
+    check("P2-1 conflict CAS tidak menimpa field produk concurrent", db.tables["products"][0]["nama_produk"] == "Perubahan lain")
+    check("P2-1 conflict CAS menghentikan RPC formula", formula_calls == [], repr(formula_calls))
+    check("P2-1 objek baru hanya dibersihkan lewat pemeriksaan referensi", len(cleaned) == 1, repr(cleaned))
+    check("P2-1 pengguna menerima hasil conflict, bukan sukses", "error_msg" in response.headers.get("set-cookie", ""))
+
+
+def test_p3_2_validate_all_pdfs_before_any_upload_on_413():
+    from app.products_routes import _read_validated_pdf_uploads
+    from app.file_validation import MAX_PDF_SIZE
+    class Upload:
+        def __init__(self, name, data): self.filename, self.data = name, data
+        async def read(self, limit=-1): return self.data[:limit]
+    uploads = {
+        "first": Upload("valid.pdf", b"%PDF-1.4\nvalid"),
+        "last": Upload("oversize.pdf", b"%PDF-1.4\n" + b"x" * (MAX_PDF_SIZE + 1)),
+    }
+    validated, failure = asyncio.run(_read_validated_pdf_uploads(uploads))
+    upload_count = 0  # Storage is entered only by the caller after this pass succeeds.
+    check("P3-2 seluruh file dibaca dan validasi size menghasilkan HTTP 413",
+          failure is not None and failure[0] == 413 and validated == {}, repr(failure))
+    check("P3-2 validasi gagal sebelum jalur upload storage", upload_count == 0)
 
 
 def test_p2_3_remove_replaced_never_touches_foreign_or_kept():

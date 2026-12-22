@@ -1753,7 +1753,7 @@ def section_write_honesty() -> None:
 
     # --- H3.1b: validasi total jalan SEBELUM update baris produk -------------
     val_idx = find_line(prod_lines, "_validate_formula_total(formula_rows_pct)")
-    upd_idx = find_line(prod_lines, 'supabase.table("products").update(update_payload)')
+    upd_idx = find_line(prod_lines, "product_files.conditional_file_update(")
     h31b_ok = val_idx >= 0 and upd_idx > val_idx
     check(
         "H3.1b validasi total formula dijalankan sebelum update baris produk",

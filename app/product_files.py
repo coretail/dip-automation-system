@@ -98,6 +98,26 @@ def remove_object(supabase, bucket: str, path: str) -> bool:
     return False
 
 
+def remove_unreferenced_object(supabase, bucket: str, path: str, column: str, url: str) -> bool:
+    """Hapus objek baru hanya setelah DB membuktikan URL-nya tidak direferensikan.
+
+    Query gagal atau tidak konklusif berarti objek dipertahankan. URL upload
+    versi baru unik, tetapi pemeriksaan ini juga menutup kemungkinan referensi
+    ditulis oleh request lain sebelum cleanup.
+    """
+    try:
+        rows = (
+            supabase.table("products").select("id").eq(column, url).limit(1).execute().data
+            or []
+        )
+    except Exception:  # noqa: BLE001
+        logger.warning("Status referensi objek PDF belum bisa diverifikasi (%s)", path)
+        return False
+    if rows:
+        return False
+    return remove_object(supabase, bucket, path)
+
+
 def remove_replaced_object(supabase, product_id: str, old_url, keep_path: str | None = None) -> bool:
     """Hapus objek LAMA setelah database menunjuk objek baru.
 

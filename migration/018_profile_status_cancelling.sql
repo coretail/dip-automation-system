@@ -12,21 +12,21 @@
 --   AKTIF, karena tidak ada klaim atomik sebelum operasi Auth.
 --
 -- Perbaikan di aplikasi: pembatalan lebih dulu MENGKLAIM undangan lewat satu
--- UPDATE bersyarat (pending -> cancelling, dengan pembanding updated_at).
+-- UPDATE bersyarat (pending -> cancelling).
 -- Satu statement UPDATE bersifat atomik di Postgres: bila aktivasi sudah
 -- mengubah baris menjadi 'active', klaim pembatalan mengenai 0 baris dan
 -- pembatalan ditolak; bila pembatalan menang, klaim aktivasi
 -- (UPDATE ... WHERE status = 'pending') mengenai 0 baris dan aktivasi gagal
--- SEBELUM password disetel. Setelah klaim dipegang, baru akun Auth dihapus;
--- bila penghapusan gagal, klaim dikembalikan ke 'pending' (kompensasi).
+-- SEBELUM password disetel. Token kepemilikan disimpan oleh migration 019;
+-- timeout/hasil Auth yang ambigu tetap cancelling sampai rekonsiliasi.
 --
 -- SEBELUM file ini dijalankan, klaim pembatalan gagal pada CHECK constraint
 -- (fail-safe: tidak ada perubahan data) dan admin melihat "pembatalan gagal".
 -- URUTAN WAJIB: STAGING -> baca hasil staging -> PRODUKSI -> baru deploy kode.
 --
--- EKSEKUSI: DILARANG dijalankan agen. WAJIB manual oleh pemilik repo via
---           Supabase SQL Editor (staging dulu). TIDAK BOLEH lewat pipeline
---           otomatis (mis. supabase db push).
+-- EKSEKUSI: hanya staging dulu dan hanya dengan otorisasi pemilik repo pada
+-- sesi berjalan. Untuk PR #148, Management API diizinkan khusus ke staging.
+-- Tidak memakai pipeline migrasi otomatis (mis. supabase db push).
 -- =====================================================================
 
 -- --- 0. PRE-CHECK (SELECT saja) ---------------------------------------------

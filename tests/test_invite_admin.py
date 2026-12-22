@@ -86,6 +86,8 @@ class FakeTable:
         self._update_payload = None
         self._is_delete = False
         self._eqs = []
+        self._ins = []
+        self._iss = []
 
     def select(self, *cols):
         return self
@@ -94,9 +96,7 @@ class FakeTable:
         self._eqs.append((key, value))
         return self
 
-    # Klaim pembatalan (migrasi 018) memakai in_/is_; fake lama ini hanya
-    # mencatatnya. Perilaku atomik/konkurensi diuji di tests/test_concurrency_guards.py
-    # dengan fake yang benar-benar mengevaluasi filter.
+    # in_ dipakai untuk menutup undangan ganda selama status cancelling.
     def in_(self, key, values):
         self._ins = getattr(self, "_ins", []) + [(key, list(values))]
         return self
@@ -159,6 +159,10 @@ class FakeTable:
         if fake.select_calls >= 2 and fake.verify_select_error is not None:
             raise fake.verify_select_error
 
+        if self._ins and self._ins == [("status", ["pending", "cancelling"])]:
+            if fake.pending_query_error is not None:
+                raise fake.pending_query_error
+            return SimpleNamespace(data=list(fake.pending_rows), error=None)
         if len(self._eqs) == 1 and self._eqs[0][0] == "status":
             if fake.pending_query_error is not None:
                 raise fake.pending_query_error
@@ -1100,13 +1104,32 @@ def test_happy_path_cascade():
 def test_auth_delete_failure_and_partial_failures():
     # Auth delete_user gagal -> cancel_failed, profil tetap ada
     app, supabase, logs = build_cancel()
-    supabase.auth.admin.delete_error = RuntimeError("auth delete error")
+    rejected = RuntimeError("auth delete error")
+    rejected.status_code = 400
+    supabase.auth.admin.delete_error = rejected
     res = invoke_cancel(app)
     check("delete_user gagal -> error=cancel_failed", "error=cancel_failed" in location(res))
     check("delete_user gagal -> profiles.delete TIDAK dipanggil", supabase.profile_deletes == [])
     check("delete_user gagal -> profil masih ada", len(supabase.profile_rows) == 1)
     check("delete_user gagal -> outcome failed", last_log(logs)[1]["outcome"] == "failed")
     check("delete_user gagal -> email mentah tidak bocor", not cancel_email_leaked(logs))
+
+    # Timeout adalah hasil ambigu: jangan membuka kembali aktivasi atau retry
+    # penghapusan Auth melalui request kedua.
+    app, supabase, logs = build_cancel()
+    supabase.auth.admin.delete_error = TimeoutError("auth request timed out")
+    res = invoke_cancel(app)
+    row = supabase.profile_rows[0]
+    check("delete_user timeout -> status cancelling dipertahankan",
+          row.get("status") == "cancelling", repr(row))
+    check("delete_user timeout -> claim UUID tetap tersimpan",
+          bool(row.get("cancel_claim_id")) and bool(row.get("cancel_claimed_at")), repr(row))
+    check("delete_user timeout -> hasil UI meminta rekonsiliasi",
+          "status=cancel_unknown" in location(res), location(res))
+    res = invoke_cancel(app)
+    check("request kedua tidak mengambil alih klaim atau menghapus Auth lagi",
+          len(supabase.auth.admin.deleted_users) == 1 and "status=cancel_in_progress" in location(res),
+          location(res))
 
     # Cascade tidak jalan, fallback delete pending sukses -> cancel_success
     app, supabase, logs = build_cancel()

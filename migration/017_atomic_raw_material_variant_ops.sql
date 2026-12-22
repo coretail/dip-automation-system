@@ -28,9 +28,9 @@
 --   Sebelum file ini dijalankan, hapus varian dan set-default GAGAL dengan
 --   pesan error (fail-safe, tidak ada perubahan data).
 --
--- EKSEKUSI: DILARANG dijalankan agen. WAJIB manual oleh pemilik repo via
---           Supabase SQL Editor (staging dulu). TIDAK BOLEH lewat pipeline
---           otomatis (mis. supabase db push).
+-- EKSEKUSI: hanya staging dulu dan hanya dengan otorisasi pemilik repo pada
+-- sesi berjalan. Untuk PR #148, Management API diizinkan khusus ke staging.
+-- Tidak memakai pipeline migrasi otomatis (mis. supabase db push).
 --
 -- Struktur yang dipakai (disimpulkan dari kode per 2026-12-21; BELUM
 -- terverifikasi via information_schema karena agen tidak punya akses DB —
