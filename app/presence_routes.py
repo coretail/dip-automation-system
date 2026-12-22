@@ -7,6 +7,7 @@ from zoneinfo import ZoneInfo
 from fastapi import Depends, HTTPException, Request
 from fastapi.responses import JSONResponse
 from app.offload import offload_blocking
+from app.profile_status import is_not_activated
 
 WIB = ZoneInfo("Asia/Jakarta")
 
@@ -66,7 +67,7 @@ def register_presence_routes(
             if u.get("is_protected") and u.get("id") != current_user["id"]:
                 continue
             # Exclude user pending dari presence (status kolom hanya ada bila migrasi 015 sudah jalan).
-            if status_col_present and u.get("status") == "pending":
+            if status_col_present and is_not_activated(u.get("status")):
                 continue
             presence = compute_user_presence(u)
             items.append({

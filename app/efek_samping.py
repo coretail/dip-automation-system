@@ -147,12 +147,12 @@ def _generation_period_error(product, period, current) -> str | None:
     return None
 
 
-def conditional_efek_samping_update(supabase, product, payload) -> bool:
+def conditional_efek_samping_update(supabase, product, payload, extra_fields: tuple = ()) -> bool:
     query = (
         supabase.table("products").update(payload).eq("id", product["id"])
         .eq("is_deleted", False)
     )
-    for field in (EFEK_PDF_URL, EFEK_PERIOD, "perusahaan"):
+    for field in (EFEK_PDF_URL, EFEK_PERIOD, "perusahaan", *extra_fields):
         old_value = product.get(field)
         query = query.is_(field, None) if old_value is None else query.eq(field, old_value)
     return len(query.execute().data) == 1
@@ -194,9 +194,9 @@ def upload_efek_samping_pdf(supabase, product_id, pdf) -> tuple[str, str]:
     return path, url
 
 
-def publish_efek_samping_pdf(supabase, product, payload, new_path) -> bool:
+def publish_efek_samping_pdf(supabase, product, payload, new_path, extra_fields: tuple = ()) -> bool:
     try:
-        updated = conditional_efek_samping_update(supabase, product, payload)
+        updated = conditional_efek_samping_update(supabase, product, payload, extra_fields)
     except Exception:
         # Respons DB yang hilang tidak membuktikan update gagal.
         # Pertahankan objek sampai statusnya terkonfirmasi.

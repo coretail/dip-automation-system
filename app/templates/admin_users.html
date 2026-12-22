@@ -266,8 +266,8 @@
                         </thead>
                         <tbody class="divide-y divide-gray-100">
                             {% for u in users %}
-                            {% set is_pending = (status_col_present and u.status == 'pending') %}
-                            <tr class="hover:bg-gray-50/50 transition-colors user-row {% if is_pending %}row-pending{% endif %}" data-user-id="{{ u.id }}" data-presence-status="{{ u.presence_status }}" data-status="{{ u.status if status_col_present else 'active' }}">
+                            {% set is_pending = (status_col_present and u.status in ('pending', 'cancelling')) %}
+                            <tr class="hover:bg-gray-50/50 transition-colors user-row {% if is_pending %}row-pending{% endif %}" data-user-id="{{ u.id }}" data-presence-status="{{ u.presence_status }}" data-status="{{ 'pending' if is_pending else (u.status if status_col_present else 'active') }}">
                                 <td class="p-3 font-medium text-gray-900">
                                     <div class="flex items-center gap-2">
                                         <div class="relative">

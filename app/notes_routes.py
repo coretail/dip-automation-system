@@ -15,6 +15,7 @@ from fastapi.templating import Jinja2Templates
 from app.database import supabase
 from app.flash_cookie import decode_flash_value, set_flash_cookie
 from app.offload import offload_blocking
+from app.profile_status import is_not_activated
 
 WIB = ZoneInfo("Asia/Jakarta")
 templates = Jinja2Templates(directory="app/templates")
@@ -295,7 +296,7 @@ def register_notes_routes(app, get_current_user, get_ed_notification_count, log_
             if not username or r.get("id") == current_user.get("id"):
                 continue
             # Exclude user pending dari dropdown mention/Notes.
-            if status_col_present and r.get("status") == "pending":
+            if status_col_present and is_not_activated(r.get("status")):
                 continue
             if qn and qn not in username.lower() and qn not in display_name.lower():
                 continue

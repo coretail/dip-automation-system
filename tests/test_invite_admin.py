@@ -94,6 +94,17 @@ class FakeTable:
         self._eqs.append((key, value))
         return self
 
+    # Klaim pembatalan (migrasi 018) memakai in_/is_; fake lama ini hanya
+    # mencatatnya. Perilaku atomik/konkurensi diuji di tests/test_concurrency_guards.py
+    # dengan fake yang benar-benar mengevaluasi filter.
+    def in_(self, key, values):
+        self._ins = getattr(self, "_ins", []) + [(key, list(values))]
+        return self
+
+    def is_(self, key, value):
+        self._iss = getattr(self, "_iss", []) + [(key, value)]
+        return self
+
     def insert(self, payload):
         self._insert_payload = payload
         return self
@@ -119,6 +130,11 @@ class FakeTable:
             fake.updates.append((self.name, list(self._eqs), dict(self._update_payload)))
             if fake.update_error is not None:
                 raise fake.update_error
+            # Terapkan ke baris yang cocok supaya status klaim ('cancelling')
+            # terlihat oleh langkah berikutnya (return data tetap payload).
+            for r in fake.profile_rows:
+                if all(r.get(k) == v for k, v in self._eqs):
+                    r.update(self._update_payload)
             return SimpleNamespace(data=[self._update_payload], error=None)
 
         if self._is_delete:
@@ -1098,9 +1114,9 @@ def test_auth_delete_failure_and_partial_failures():
     res = invoke_cancel(app)
     check("cascade tidak jalan + fallback sukses -> status=cancel_success",
           "status=cancel_success" in location(res), location(res))
-    check("cascade tidak jalan -> fallback delete bersyarat status=pending",
+    check("cascade tidak jalan -> fallback delete bersyarat status=cancelling (baris yang diklaim)",
           len(supabase.profile_deletes) == 1
-          and ("status", "pending") in supabase.profile_deletes[0][1])
+          and ("status", "cancelling") in supabase.profile_deletes[0][1])
     check("cascade tidak jalan -> profil akhirnya terhapus", supabase.profile_rows == [])
     check("cascade tidak jalan -> outcome success", last_log(logs)[1]["outcome"] == "success")
 

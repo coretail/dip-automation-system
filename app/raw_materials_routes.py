@@ -2072,6 +2072,24 @@ def register_raw_materials_routes(
         return RedirectResponse(url="/raw-materials?success=Bahan+baku+beserta+seluruh+riwayat+batch+%26+dokumen+terkait+berhasil+dihapus", status_code=303)
 
     # ==================== ENDPOINT KELOLA VARIAN KOMPOSISI ====================
+    def _variant_rpc(fn_name: str, rm_id: str, variant_id: str) -> dict:
+        """Panggil fungsi atomik varian (migrasi 017) dan kembalikan dict hasilnya.
+
+        Hasil jsonb dari PostgREST berupa dict (atau list berisi satu dict pada
+        sebagian versi klien). Hasil kosong/tak terbaca dianggap gagal supaya
+        tidak pernah dianggap sukses diam-diam.
+        """
+        resp = supabase.rpc(fn_name, {
+            "p_raw_material_id": rm_id,
+            "p_variant_id": variant_id,
+        }).execute()
+        data = getattr(resp, "data", None)
+        if isinstance(data, list):
+            data = data[0] if len(data) == 1 else None
+        if not isinstance(data, dict) or "result" not in data:
+            raise RuntimeError(f"hasil fungsi {fn_name} tidak terbaca: {data!r}")
+        return data
+
     @app.get("/raw-materials/{rm_id}/variants")
     @offload_blocking
     def list_raw_material_variants(
@@ -2177,11 +2195,26 @@ def register_raw_materials_routes(
                 request=request, outcome="rejected",
             )
             raise HTTPException(status_code=403, detail="Akses ditolak! Bahan baku bukan milik perusahaan Anda.")
-        # Unset semua dulu baru set yang baru (aman terhadap unique index 1-default).
-        supabase.table("raw_material_composition_variants") \
-            .update({"is_default": False}).eq("raw_material_id", rm_id).execute()
-        supabase.table("raw_material_composition_variants") \
-            .update({"is_default": True}).eq("id", variant_id).execute()
+        # ATOMIK via RPC set_default_raw_material_variant (migrasi 017): baris
+        # bahan baku induk dikunci FOR UPDATE, jadi dua set-default/hapus
+        # bersamaan untuk bahan baku yang sama berantre dan invarian "tepat 1
+        # default" terjaga. TIDAK ada fallback UPDATE manual: bila fungsi belum
+        # ada/gagal, transaksi rollback dan data tidak berubah.
+        try:
+            rpc_result = _variant_rpc("set_default_raw_material_variant", rm_id, variant_id)
+        except Exception as e:
+            print(f"Gagal set default varian {variant_id} bahan baku {rm_id} (RPC set_default_raw_material_variant): {e}")
+            log_activity(
+                current_user, "update", "raw_material_variant", variant_id,
+                f"{target.data[0].get('nama_varian')} (jadi default)",
+                changes=[{"field": "Default", "note": "gagal; default tidak berubah (RPC atomik gagal)"}],
+                request=request, outcome="failed",
+            )
+            response = RedirectResponse(url="/raw-materials", status_code=303)
+            set_flash_cookie(response, "error_msg", "Gagal mengubah varian default. Tidak ada perubahan; silakan coba lagi.")
+            return response
+        if rpc_result.get("result") != "updated":
+            raise HTTPException(status_code=400, detail="Varian yang dipilih tidak cocok dengan bahan baku ini.")
         log_activity(current_user, "update", "raw_material_variant", variant_id, f"{target.data[0].get('nama_varian')} (jadi default)",
                        request=request)
         response = RedirectResponse(url="/raw-materials", status_code=303)
@@ -2210,41 +2243,52 @@ def register_raw_materials_routes(
             )
             raise HTTPException(status_code=403, detail="Akses ditolak! Bahan baku bukan milik perusahaan Anda.")
 
-        # Guard 1: minimal harus ada 1 varian yang tersisa.
-        all_variants = supabase.table("raw_material_composition_variants") \
-            .select("id").eq("raw_material_id", rm_id).execute()
-        if len(all_variants.data or []) <= 1:
+        # ATOMIK via RPC delete_raw_material_variant (migrasi 017). Baris bahan
+        # baku induk dikunci FOR UPDATE, lalu DI DALAM transaksi yang sama:
+        #   Guard 1: minimal 1 varian tersisa (dihitung setelah lock, sehingga
+        #            dua penghapusan bersamaan tidak bisa mengosongkan bahan baku),
+        #   Guard 2: tolak varian yang masih dipakai di formula produk,
+        #   hapus komponen + varian, lalu jaga tepat 1 default.
+        # TIDAK ada fallback DELETE manual: bila fungsi belum ada/gagal,
+        # transaksi rollback dan data tidak berubah.
+        try:
+            rpc_result = _variant_rpc("delete_raw_material_variant", rm_id, variant_id)
+        except Exception as e:
+            print(f"Gagal hapus varian {variant_id} bahan baku {rm_id} (RPC delete_raw_material_variant): {e}")
+            log_activity(
+                current_user, "delete", "raw_material_variant", variant_id, nama_varian,
+                changes=[{"field": "Varian", "note": "gagal; varian tidak diubah (RPC atomik gagal)"}],
+                request=request, outcome="failed",
+            )
+            response = RedirectResponse(url="/raw-materials", status_code=303)
+            set_flash_cookie(response, "error_msg", f"Gagal menghapus varian '{nama_varian}'. Tidak ada perubahan; silakan coba lagi.")
+            return response
+
+        result_code = rpc_result.get("result")
+        if result_code == "not_found":
+            raise HTTPException(status_code=400, detail="Varian yang dipilih tidak cocok dengan bahan baku ini.")
+        if result_code == "last_variant":
             response = RedirectResponse(url="/raw-materials", status_code=303)
             set_flash_cookie(response, "error_msg", f"Varian '{nama_varian}' tidak bisa dihapus karena ini satu-satunya varian yang tersisa.")
             return response
-
-        # Guard 2: tolak kalau masih dipakai eksplisit di formula produk manapun.
-        usage = supabase.table("product_formula_lines") \
-            .select("product_id, products(nama_produk)").eq("variant_id", variant_id).execute()
-        if usage.data:
-            produk_list = []
-            for line in usage.data:
-                if line.get("products") and line.get("products").get("nama_produk"):
-                    produk_list.append(line["products"]["nama_produk"])
+        if result_code == "in_use":
+            produk_list = [str(n) for n in (rpc_result.get("products") or []) if n]
             produk_str = ", ".join(produk_list[:3])
             if len(produk_list) > 3:
                 produk_str += "..."
             response = RedirectResponse(url="/raw-materials", status_code=303)
             set_flash_cookie(response, "error_msg", f"Varian '{nama_varian}' masih dipakai di formula produk: {produk_str}. Pindahkan dulu ke varian lain sebelum menghapus.")
             return response
-
-        # Hapus komponen milik varian ini, lalu variannya.
-        supabase.table("raw_material_components").delete().eq("variant_id", variant_id).execute()
-        supabase.table("raw_material_composition_variants").delete().eq("id", variant_id).execute()
-
-        # Kalau yang dihapus adalah default, promosikan varian tertua lain jadi default
-        # biar invariant "tepat 1 default" tetap terjaga.
-        if target.data[0].get("is_default"):
-            remaining = supabase.table("raw_material_composition_variants") \
-                .select("id").eq("raw_material_id", rm_id).order("created_at").limit(1).execute()
-            if remaining.data:
-                supabase.table("raw_material_composition_variants") \
-                    .update({"is_default": True}).eq("id", remaining.data[0]["id"]).execute()
+        if result_code != "deleted":
+            print(f"Hasil RPC delete_raw_material_variant tak dikenal untuk varian {variant_id}: {rpc_result!r}")
+            log_activity(
+                current_user, "delete", "raw_material_variant", variant_id, nama_varian,
+                changes=[{"field": "Varian", "note": "gagal; hasil fungsi atomik tidak dikenali"}],
+                request=request, outcome="failed",
+            )
+            response = RedirectResponse(url="/raw-materials", status_code=303)
+            set_flash_cookie(response, "error_msg", f"Gagal menghapus varian '{nama_varian}'. Silakan coba lagi.")
+            return response
 
         log_activity(current_user, "delete", "raw_material_variant", variant_id, nama_varian,
                    request=request)

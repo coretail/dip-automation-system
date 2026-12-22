@@ -281,6 +281,11 @@ def register_activate_routes(
         username = profile.get("full_name") or f"User {uid}"
 
         # (d) Klaim atomik pending -> active. invited_at TIDAK pernah diubah/NULL.
+        # Klaim ini saling eksklusif dengan klaim pembatalan undangan
+        # (admin_cancel_invite: pending -> cancelling, migrasi 018): UPDATE
+        # bersyarat ``status = 'pending'`` hanya bisa dimenangkan salah satu.
+        # Bila pembatalan menang, klaim ini mengenai 0 baris dan aktivasi
+        # berhenti SEBELUM password disetel lewat Supabase Auth.
         update_payload = {
             "status": "active",
             "updated_at": datetime.now(WIB).isoformat(),

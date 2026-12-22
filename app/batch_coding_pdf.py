@@ -393,7 +393,16 @@ def render_pdf(product: dict, company: dict, kode_produk: str, legenda: list,
 
 
 def storage_path(product_id: str) -> str:
+    """Path LAMA (tetap). Hanya untuk mengenali objek hasil generate sebelumnya;
+    generate baru memakai ``versioned_storage_path`` supaya tidak berbagi path."""
     return f"products/{product_id}/{_PATH_SUFFIX}"
+
+
+def versioned_storage_path(product_id: str) -> str:
+    """Path unik per generate (lihat app/product_files.py)."""
+    from app.product_files import versioned_path
+
+    return versioned_path(product_id, _PATH_SUFFIX.removesuffix(".pdf"))
 
 
 def bucket() -> str:
