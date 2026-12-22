@@ -183,13 +183,13 @@ Semua dipin dengan versi exact:
 git clone https://github.com/coretail/dip-automation-system.git
 cd dip-automation-system
 
-python -m venv venv
-# Windows:
-venv\Scripts\activate
+# Windows PowerShell (interpreter Python 3.15.3):
+py -3.15 -m venv venv\runtime315
+.\venv\runtime315\Scripts\python.exe -m pip install -r requirements.txt -r requirements-ci.txt
 # Linux/macOS:
+python3.15 -m venv venv
 source venv/bin/activate
-
-pip install -r requirements.txt
+python -m pip install -r requirements.txt -r requirements-ci.txt
 ```
 
 > Disarankan juga memasang **Pillow** dan **python-dotenv** yang belum tercantum di `requirements.txt` (lihat catatan di atas).
@@ -221,6 +221,9 @@ TRUSTED_PROXY_HOPS=1
 **Perintah development lokal (wajib lewat launcher staging agar guard isolasi staging/produksi aktif):**
 
 ```bash
+# Windows PowerShell:
+.\venv\runtime315\Scripts\python.exe scripts/run_staging_8017.py
+# Linux/macOS:
 python scripts/run_staging_8017.py
 ```
 
@@ -327,7 +330,7 @@ dip-automation-system/
 │   │   └── images/             # logo_erfi, logo_heka, kop_erfi, kop_heka, apt, favicon
 │   └── templates/              # 18 halaman extend base.html + template PDF/partial tersendiri
 ├── migration/                  # Toolkit migrasi data (SQL skema di-commit; skrip & data tidak)
-├── tests/                      # 31 skrip pure-local di CI (29 test_*.py + 2 verify_*.py), ditambah E2E staging dan verifikasi DB live
+├── tests/                      # 37 skrip pure-local di CI (34 test_*.py + 3 verify_*.py), ditambah E2E staging dan verifikasi DB live
 ├── scripts/                    # Launcher staging (run_staging_8017.py) & util pendukung
 ├── tools/                      # Util pemeriksaan (kontras tema)
 ├── requirements.txt            # 15 dependensi, semua dipin exact
@@ -337,7 +340,35 @@ dip-automation-system/
 
 Job `quality` menunggu seluruh matriks kompatibilitas. Skrip pure-local berjalan di Ubuntu dengan Python 3.11.18 dan 3.15.3 serta di Windows dengan Python 3.15.3.
 
-Skrip pure-local yang terdaftar di CI: `test_storage_r2.py`, `test_security_guards.py`, `test_auth_matrix.py`, `test_audit_regressions.py`, `test_dip_public.py`, `test_log_activity_normalize.py`, `test_env_guard.py`, `test_raw_materials.py`, `test_profile_and_display_name.py`, `test_notes_author_resolution.py`, `test_greeting_cache_guard.py`, `test_tenant_guards.py`, `test_bab2_qc_mengetahui.py`, `test_access_log_redaction.py`, `test_auth_profile_fail_closed.py`, `test_csrf_guard.py`, `test_journal_links.py`, `test_pagination_and_ed.py`, `test_greeting_budget.py`, `test_mailer.py`, `test_invite_admin.py`, `test_invite_activation.py`, `test_invite_rate_limit.py`, `test_invite_login_message.py`, `test_batch_coding_pdf.py`, `test_invite_ui.py`, `test_flash_cookie.py`, `test_bab3_documents.py`, `test_python_upgrade_prep.py`, `verify_po_analytics_detail.py`, dan `verify_product_attachments.py`. Test baru harus ditambahkan ke whitelist `!/tests/nama.py` karena `/tests/*` di-ignore. Skrip `e2e_*.py` memerlukan staging; `verify_audit_db_state.py` memeriksa database dan tetap di luar CI.
+Skrip pure-local yang terdaftar di CI (daftar lengkap ada di `.github/workflows/ci.yml`): `test_storage_r2.py`, `test_security_guards.py`, `test_safe_fetch_log_reason.py`, `test_auth_matrix.py`, `test_audit_regressions.py`, `test_dip_public.py`, `test_log_activity_normalize.py`, `test_env_guard.py`, `test_raw_materials.py`, `test_profile_and_display_name.py`, `test_notes_author_resolution.py`, `test_greeting_cache_guard.py`, `test_tenant_guards.py`, `test_bab2_qc_mengetahui.py`, `test_access_log_redaction.py`, `test_auth_profile_fail_closed.py`, `test_csrf_guard.py`, `test_journal_links.py`, `test_pagination_and_ed.py`, `test_greeting_budget.py`, `test_mailer.py`, `test_invite_admin.py`, `test_invite_activation.py`, `test_invite_rate_limit.py`, `test_invite_login_message.py`, `test_batch_coding_pdf.py`, `test_invite_ui.py`, `verify_po_analytics_detail.py`, `verify_product_attachments.py`, `test_flash_cookie.py`, `test_bab3_documents.py`, `test_python_upgrade_prep.py`, `test_lazy_imports_pdf.py`, `test_lazy_import_warmup.py`, `test_request_timing_filter.py`, `test_offload.py`, dan `test_concurrency_guards.py`. Test baru harus ditambahkan ke whitelist `!/tests/nama.py` karena `/tests/*` di-ignore. Skrip `e2e_*.py` memerlukan staging; `verify_audit_db_state.py` memeriksa database dan tetap di luar CI.
+
+#### Menjalankan tes lokal di Windows dengan Python 3.15.3
+
+Gunakan interpreter eksplisit berikut agar tes tidak mengambil Python lain dari PATH:
+
+```powershell
+$py315 = '.\venv\runtime315\Scripts\python.exe'
+$env:PYTHONPATH = '.'
+
+# Pemeriksaan statis
+& $py315 scripts/check_undefined_names.py
+& $py315 scripts/check_static_rules.py
+& $py315 scripts/check_tests_registered.py
+
+# Tes env guard dijalankan langsung agar deteksi .env tetap diuji apa adanya
+& $py315 tests/test_env_guard.py
+```
+
+Pada mesin yang memiliki `.env`, skrip tes yang mengimpor `app.*` perlu memakai nilai Supabase dummy dan isolasi guard berikut. Contoh ini menjalankan `test_invite_admin.py`; ganti path skrip untuk tes lain. `DIP_APP_ENV` tetap tidak diset:
+
+```powershell
+$env:SUPABASE_URL = 'https://ci.invalid.supabase.co'
+$env:SUPABASE_KEY = 'ci-dummy-anon-key'
+$env:SUPABASE_SERVICE_ROLE_KEY = 'ci-dummy-service-role-key'
+& $py315 -c "import app.env_guard; app.env_guard.find_dotenv_files=lambda: []; import runpy,sys; sys.path.insert(0,'tests'); sys.argv=['tests/test_invite_admin.py']; runpy.run_path('tests/test_invite_admin.py',run_name='__main__')"
+```
+
+Jalankan `test_env_guard.py` langsung tanpa monkeypatch agar ia tetap menguji deteksi `.env` yang sebenarnya. Suite E2E `e2e_*.py` memerlukan server staging aktif, kredensial admin staging dari `LOGIN.md`, dan pembersihan fixture; jangan arahkan ke produksi.
 
 > **Arsitektur.** `main.py` menangani routing inti dan menjadi pemanggil semua `register_*_routes`. Fitur yang cukup besar dipisah menjadi modul router terpisah dengan fungsi `register_*_routes(app, ...)`, sehingga `main.py` tidak terus membesar tanpa batas. Semua dependensi antar modul di-*inject* lewat parameter fungsi tersebut, sehingga tidak ada modul yang perlu meng-import `main.py` (circular import). Batas keamanan sengaja terlihat di struktur berkas: `dip_documents.py` berisi generator DIP yang **butuh login**, sedangkan `dip_public.py` berisi portal `/dip/{slug}` yang **tanpa login**.
 
