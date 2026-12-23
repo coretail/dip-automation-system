@@ -1811,7 +1811,8 @@ def section_write_honesty() -> None:
     fail_region = nows("\n".join(prod_lines[fail_idx:fail_idx + 25])) if fail_idx >= 0 else ""
     prod_logs = [
         i for i, l in enumerate(prod_lines)
-        if 'log_activity(current_user, "update", "product"' in l
+        if ('log_activity(current_user, "update", "product"' in l
+            or 'audit_update(current_user, "update", "product"' in l)
     ]
     ok_log_idx = -1
     for i in prod_logs:

@@ -1604,7 +1604,7 @@ def register_products_routes(
         if validated_files.get("monitoring_efek_samping_file_url") is not None:
             try:
                 efek_file = validated_files["monitoring_efek_samping_file_url"]
-                efek_file.file.seek(0)
+                await efek_file.seek(0)
                 efek_pdf = await run_in_threadpool(efek_file.file.read, MAX_PDF_SIZE + 1)
                 efek_path, uploaded_url = await run_in_threadpool(
                     upload_efek_samping_pdf, supabase, old_product["id"], efek_pdf
@@ -1774,15 +1774,15 @@ def register_products_routes(
             # perubahan produk + catatan bahwa formula Bab 2 gagal disimpan.
             failed_changes = list(product_changes)
             failed_changes.append({"field": "Formula Bab 2", "note": formula_note})
-            log_activity(current_user, "update", "product", product_id, nama_produk,
-                         failed_changes, request=request, outcome="failed")
+            await audit_update(current_user, "update", "product", product_id, nama_produk,
+                               failed_changes, request=request, outcome="failed")
             response = RedirectResponse(url=edit_url, status_code=303)
             set_flash_cookie(response, "error_msg", formula_error_msg)
             return response
 
         if product_changes:
-            log_activity(current_user, "update", "product", product_id, nama_produk,
-                         product_changes, request=request)
+            await audit_update(current_user, "update", "product", product_id, nama_produk,
+                               product_changes, request=request)
 
         response = RedirectResponse(url=edit_url, status_code=303)
         set_flash_cookie(response, "success_msg", f"Data & dokumen DIP produk '{nama_produk}' berhasil diperbarui!")

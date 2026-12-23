@@ -10,7 +10,10 @@ import sys
 import uuid
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
+from decimal import Decimal, InvalidOperation
+from http.cookies import SimpleCookie
 from pathlib import Path
+from urllib.parse import unquote
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "tests"))
@@ -59,9 +62,9 @@ def main() -> int:
         }).execute()
         return uid, target_email, token_hash
 
-    def check(label: str, ok: bool) -> None:
+    def check(label: str, ok: bool, detail: str = "") -> None:
         nonlocal result
-        print(f"[{'PASS' if ok else 'FAIL'}] {label}")
+        print(f"[{'PASS' if ok else 'FAIL'}] {label}" + (f" - {detail}" if not ok and detail else ""))
         if not ok:
             result = 1
 
@@ -157,6 +160,9 @@ def main() -> int:
             }).execute()
             old_lines = [{"raw_material_id": raw_material_id, "percent_in_formula": "100", "variant_id": None}]
             db.rpc("replace_product_formula", {"p_product_id": product_id, "p_lines": old_lines}).execute()
+            seeded_rows = db.table("product_formula_lines").select("raw_material_id,percent_in_formula")\
+                .eq("product_id", product_id).execute().data or []
+            seed_ok = len(seeded_rows) == 1 and seeded_rows[0]["raw_material_id"] == raw_material_id
             saved = context.request.post(
                 f"{base_url}/products/{product_id}/edit", form={
                     "nama_produk": marker, "perusahaan": "PT Erfi", "formula_submitted": "1",
@@ -166,10 +172,39 @@ def main() -> int:
             )
             formula_rows = db.table("product_formula_lines").select("raw_material_id,percent_in_formula")\
                 .eq("product_id", product_id).execute().data or []
+            cookie = SimpleCookie()
+            cookie.load(saved.headers.get("set-cookie", ""))
+            flash_msg = next((unquote(cookie[name].value) for name in ("success_msg", "error_msg") if name in cookie), "")
+            try:
+                actual_percent = Decimal(str(formula_rows[0]["percent_in_formula"])) if len(formula_rows) == 1 else None
+            except (InvalidOperation, TypeError, ValueError):
+                actual_percent = None
+            formula_ok = (
+                seed_ok
+                and saved.status == 303
+                and saved.headers.get("location") == f"/products/{product_id}/edit"
+                and "berhasil diperbarui" in flash_msg
+                and len(formula_rows) == 1
+                and formula_rows[0]["raw_material_id"] == competing_raw_material_id
+                and formula_rows[0]["raw_material_id"] != seeded_rows[0]["raw_material_id"]
+                and actual_percent == Decimal("100")
+            )
+            print(
+                "[INFO] formula DB: seeded_old_fixture=" + str(seed_ok)
+                + ", replacement_is_different=" + str(
+                    len(formula_rows) == 1 and formula_rows[0]["raw_material_id"] != raw_material_id
+                )
+                + ", replacement_id_matches=" + str(
+                    len(formula_rows) == 1 and formula_rows[0]["raw_material_id"] == competing_raw_material_id
+                )
+                + f", percent_decimal={actual_percent!r}, HTTP={saved.status}, "
+                + f"Location={saved.headers.get('location', '')}, flash={'success' if 'berhasil diperbarui' in flash_msg else 'error/empty'}"
+            )
             check("Bab II form saves formula through transactional RPC",
-                  saved.status == 303 and len(formula_rows) == 1
-                  and formula_rows[0]["raw_material_id"] == competing_raw_material_id
-                  and str(formula_rows[0]["percent_in_formula"]) == "100")
+                  formula_ok,
+                  f"HTTP={saved.status}, Location={saved.headers.get('location', '')}, "
+                  f"flash={flash_msg!r}, seeded={seeded_rows!r}, expected_rm={competing_raw_material_id}, "
+                  f"actual_rows={formula_rows!r}, decimal_percent={actual_percent!r}")
 
             stage = "soft-delete/formula race and rejected transaction"
             new_lines = [{"raw_material_id": raw_material_id,

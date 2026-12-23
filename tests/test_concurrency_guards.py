@@ -590,6 +590,195 @@ def test_p3_2_update_handler_does_not_upload_before_all_files_validate():
     check("P3-4 ambiguous DB response has route redirect status", response.status_code == 303)
 
 
+def test_p3_logging_audit_paths_offload_success_and_formula_failure():
+    import app.products_routes as pr
+    pid = "product-audit-offload"
+    main_thread = threading.get_ident()
+    observed = []
+    entered, release, fallback_release = threading.Event(), threading.Event(), threading.Event()
+    state = {"block": False}
+
+    def audit(*args, **kwargs):
+        observed.append((threading.get_ident(), kwargs.get("outcome")))
+        if state["block"]:
+            entered.set()
+            release.wait(2)
+
+    db = MemDB({"products": [{
+        "id": pid, "nama_produk": "Audit test", "perusahaan": "PT Erfi",
+        "is_deleted": False, "updated_at": "t0",
+    }]})
+    app = FakeApp()
+    pr.register_products_routes(
+        app, get_current_user=lambda: None, supabase=db,
+        templates=SimpleNamespace(TemplateResponse=lambda **kw: kw),
+        log_activity=audit, compute_status_na=lambda *a, **k: {},
+        get_company_info=lambda p: {}, format_date_id=lambda d: str(d or ""),
+        get_ed_notification_count=lambda: 0, COMPANY_INFO={}, slugify=lambda v: str(v),
+        _resolve_variant_components=lambda *a, **k: [], _flag_bahan_aktif=lambda *a, **k: False,
+        _build_diff_changes=lambda *a, **k: [], _logo_render_width=lambda *a, **k: 100,
+        _pdf_link_callback=lambda u, r: u,
+    )
+    fn = app.routes[("POST", "/products/{product_id}/edit")]
+    kwargs = {
+        "request": SimpleNamespace(cookies={}, headers={}, url=SimpleNamespace(path="/"), client=None),
+        "product_id": pid, "nama_produk": "Audit test", "perusahaan": "PT Erfi",
+        "nama_customer": None, "sediaan": None, "warna": None, "netto": None, "kemasan": None,
+        "no_na_produk": None, "status_na": "aktif", "tanggal_aktif_na": None, "acc_sampel": None,
+        "tanggal_text_design": None, "teks_marketing": None, "cara_pakai": None, "peringatan": None,
+        "penyimpanan": None, "status_progress": "R&D / Sample Phase", "brand_id": None,
+        "no_notifikasi_file": None, "cara_pembuatan_file": None, "sistem_penomoran_batch_file": None,
+        "analisa_produk_jadi_file": None, "spek_produk_jadi_file": None, "spek_pengemas_file": None,
+        "laporan_uji_sig_file": None, "protokol_stabilitas_file": None, "hasil_stabilitas_file": None,
+        "laporan_keamanan_file": None, "monitoring_efek_samping_file": None, "data_klaim_file": None,
+        "desain_primer_file": None, "desain_sekunder_file": None,
+        "formula_submitted": "1", "raw_material_id": ["rm-audit"],
+        "percentage": ["100"], "variant_id": [""], "current_user": make_admin_user(),
+    }
+
+    async def run_case(formula_fails):
+        entered.clear(); release.clear(); fallback_release.clear()
+        state["block"] = True
+        if formula_fails:
+            db.rpc_handlers["replace_product_formula"] = lambda _p: (_ for _ in ()).throw(RuntimeError("injected RPC failure"))
+        else:
+            db.rpc_handlers["replace_product_formula"] = lambda _p: 1
+        def fallback():
+            if entered.wait(1) and not release.wait(0.2):
+                fallback_release.set()
+                release.set()
+        threading.Thread(target=fallback, daemon=True).start()
+
+        async def pulse_until_audit():
+            await asyncio.to_thread(entered.wait, 1)
+            await asyncio.sleep(0)
+            release.set()
+
+        response, _ = await asyncio.gather(fn(**kwargs), pulse_until_audit())
+        state["block"] = False
+        return response
+
+    success_response = asyncio.run(run_case(False))
+    success_thread, success_outcome = observed[-1]
+    failed_response = asyncio.run(run_case(True))
+    failed_thread, failed_outcome = observed[-1]
+    check("P3 audit success runs on worker and event loop advances",
+          success_thread != main_thread and not fallback_release.is_set()
+          and success_outcome is None and success_response.status_code == 303)
+    check("P3 formula-failure audit runs on worker and event loop advances",
+          failed_thread != main_thread and not fallback_release.is_set()
+          and failed_outcome == "failed" and failed_response.status_code == 303)
+
+
+def test_p3_staging_log_capture_and_conditional_nib_restore():
+    import logging
+    from scripts.run_staging_8017 import configure_staging_logging
+    from app import object_store
+    import e2e_upload_staging as upload_e2e
+
+    root = logging.getLogger()
+    old_handlers, old_level = root.handlers[:], root.level
+    capture = io.StringIO()
+    try:
+        configure_staging_logging(capture)
+        object_store._log_r2_ok("upload", "legal-documents", "legal-documents-stg", "company-docs/nib_erfi.pdf")
+        object_store._log_storage_repair("upload", "legal-documents", "company-docs/nib_erfi.pdf", "r2", "injected")
+        lines = capture.getvalue().splitlines()
+        check("P3 launcher stdout captures storage_r2_ok and storage_repair",
+              len(lines) == 2 and all("company-docs/nib_erfi.pdf" in line for line in lines))
+    finally:
+        root.handlers[:] = old_handlers
+        root.setLevel(old_level)
+
+    conditional_calls = []
+    fake_bucket = SimpleNamespace(update=lambda path, data, opts: conditional_calls.append(("supabase", path, opts)))
+    fake_db = SimpleNamespace(storage=SimpleNamespace(from_=lambda _bucket: fake_bucket))
+    class FakeR2:
+        def put_object(self, **kwargs): conditional_calls.append(("r2", kwargs))
+    orig_r2_client = upload_e2e.r2_client
+    upload_e2e.r2_client = lambda _cfg: FakeR2()
+    try:
+        cfg = {"R2_BUCKET_SUFFIX": "-stg"}
+        upload_e2e._conditional_restore_object("supabase", fake_db, cfg, b"prior", '"etag-1"')
+        upload_e2e._conditional_restore_object("r2", fake_db, cfg, b"prior", '"etag-2"')
+    finally:
+        upload_e2e.r2_client = orig_r2_client
+    check("P3 NIB restores send provider-specific If-Match ETags",
+          conditional_calls[0][2]["headers"]["If-Match"] == '"etag-1"'
+          and conditional_calls[1][1]["IfMatch"] == '"etag-2"')
+
+    backup = {"supabase": b"old-supabase", "r2": b"old-r2"}
+    marker = b"test-upload"
+    row0 = {"id": "nib-row", "perusahaan": "PT Erfi", "file_url": "staging/nib.pdf"}
+
+    def fixture(current, row=None, mutate_on_second_read=None):
+        state = {"objects": dict(current), "row": dict(row or row0), "calls": [], "reads": 0}
+        def read_row(): return dict(state["row"])
+        def read_objects():
+            state["reads"] += 1
+            if mutate_on_second_read and state["reads"] == 2:
+                mutate_on_second_read(state)
+            return {k: (v[0], v[1]) for k, v in state["objects"].items()}
+        def restore(provider, data, etag):
+            state["calls"].append((provider, etag))
+            current_body, current_etag = state["objects"][provider]
+            if current_etag != etag:
+                return False
+            state["objects"][provider] = (data, f"restored-{provider}")
+            return True
+        return state, read_row, read_objects, restore
+
+    state, read_row, read_objects, restore = fixture({
+        "supabase": (backup["supabase"], "s-old"), "r2": (backup["r2"], "r-old"),
+    })
+    result, calls = upload_e2e.restore_nib_if_owned(
+        upload_attempted=False, expected_row=row0, uploaded=marker, prior=backup,
+        read_row=read_row, read_objects=read_objects, restore_object=restore,
+    )
+    check("P3 NIB tidak di-restore bila upload belum dimulai dan bytes masih utuh",
+          result == "not_started_unchanged" and not state["calls"])
+
+    state, read_row, read_objects, restore = fixture({
+        "supabase": (backup["supabase"], "s-old"), "r2": (marker, "r-test"),
+    })
+    result, providers = upload_e2e.restore_nib_if_owned(
+        upload_attempted=True, expected_row=row0, uploaded=marker, prior=backup,
+        read_row=read_row, read_objects=read_objects, restore_object=restore,
+    )
+    check("P3 NIB partial R2 upload restores only owned changed provider",
+          result == "restored" and providers == ["r2"] and state["objects"]["r2"][0] == backup["r2"])
+
+    state, read_row, read_objects, restore = fixture({
+        "supabase": (marker, "s-test"), "r2": (marker, "r-test"),
+    })
+    result, providers = upload_e2e.restore_nib_if_owned(
+        upload_attempted=True, expected_row=row0, uploaded=marker, prior=backup,
+        read_row=read_row, read_objects=read_objects, restore_object=restore,
+    )
+    check("P3 NIB normal restore verifies both providers", result == "restored" and set(providers) == {"supabase", "r2"})
+
+    state, read_row, read_objects, restore = fixture({
+        "supabase": (marker, "s-test"), "r2": (marker, "r-test"),
+    }, row={**row0, "file_url": "other-user-change.pdf"})
+    result, _ = upload_e2e.restore_nib_if_owned(
+        upload_attempted=True, expected_row=row0, uploaded=marker, prior=backup,
+        read_row=read_row, read_objects=read_objects, restore_object=restore,
+    )
+    check("P3 NIB concurrent database update blocks restore", result == "database_changed" and state["calls"] == [])
+
+    def concurrent_object_update(state):
+        state["objects"]["r2"] = (b"other-user-pdf", "r-other")
+    state, read_row, read_objects, restore = fixture({
+        "supabase": (marker, "s-test"), "r2": (marker, "r-test"),
+    }, mutate_on_second_read=concurrent_object_update)
+    result, _ = upload_e2e.restore_nib_if_owned(
+        upload_attempted=True, expected_row=row0, uploaded=marker, prior=backup,
+        read_row=read_row, read_objects=read_objects, restore_object=restore,
+    )
+    check("P3 NIB concurrent object update fails conditional restore safely",
+          result == "object_changed_during_restore_r2" and state["objects"]["r2"][0] == b"other-user-pdf")
+
+
 def test_p2_3_remove_replaced_never_touches_foreign_or_kept():
     from app import product_files
     PID = "prod-3"
