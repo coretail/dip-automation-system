@@ -4,14 +4,18 @@ from __future__ import annotations
 import math
 import re
 from datetime import datetime, timezone
+from uuid import uuid4
 from zoneinfo import ZoneInfo
 
 from fastapi import Depends, Form, HTTPException, Request
 from fastapi.responses import HTMLResponse, RedirectResponse
+from supabase_auth.errors import AuthApiError
 
 from app import mailer
 from app.config import settings
 from app.flash_cookie import clean_visible_text
+from app.offload import offload_blocking
+from app.profile_status import STATUS_CANCELLING, STATUS_PENDING
 
 WIB = ZoneInfo("Asia/Jakarta")
 
@@ -31,6 +35,150 @@ _EMAIL_RE = re.compile(r"^[^@\s]+@[^@\s]+\.[A-Za-z]{2,}$")
 _CONSTRAINT_USERNAME = "idx_profiles_full_name_lower_unique"
 _CONSTRAINT_PENDING_EMAIL = "idx_profiles_invited_email_pending_unique"
 _CONSTRAINT_PK = "profiles_pkey"
+
+# Hanya respons Auth API yang memang menolak permintaan sebelum delete
+# berjalan boleh membuka kembali aktivasi. 408 dan 429 sengaja tidak masuk.
+_AUTH_DELETE_DEFINITIVE_STATUSES = frozenset({400, 401, 403, 422})
+
+
+def _auth_api_status(exc: Exception) -> int | None:
+    """Status Auth yang dibentuk oleh SDK supabase 2.31.0, bukan status generik."""
+    return exc.status if isinstance(exc, AuthApiError) else None
+
+
+def _same_instant(left, right) -> bool:
+    """Compare timestamptz values as instants, independent of returned offset."""
+    def parse(value):
+        if isinstance(value, datetime):
+            dt = value
+        else:
+            raw = str(value or "").strip()
+            if raw.endswith("Z"):
+                raw = raw[:-1] + "+00:00"
+            dt = datetime.fromisoformat(raw)
+        return dt.replace(tzinfo=timezone.utc) if dt.tzinfo is None else dt.astimezone(timezone.utc)
+    try:
+        return parse(left) == parse(right)
+    except (TypeError, ValueError):
+        return False
+
+
+def _read_cancel_claim(supabase, uid: str, claim_id: str) -> dict | None:
+    rows = (
+        supabase.table("profiles")
+        .select("id, status, cancel_claim_id, cancel_auth_started_at")
+        .eq("id", uid)
+        .eq("status", STATUS_CANCELLING)
+        .eq("cancel_claim_id", claim_id)
+        .limit(1)
+        .execute()
+        .data
+        or []
+    )
+    return rows[0] if rows else None
+
+
+def _release_cancel_claim(
+    supabase, uid: str, claim_id: str, auth_started_at: str | None
+) -> str:
+    """Fenced, idempotent release; return released, lost, or ambiguous.
+
+    Passing None means Auth delete was not started. Passing a marker is used
+    only after a definitive AuthApiError. A response timeout is reconciled by
+    reading the exact claim back before reporting success.
+    """
+    query = (
+        supabase.table("profiles")
+        .update({
+            "status": STATUS_PENDING,
+            "cancel_claim_id": None,
+            "cancel_claimed_at": None,
+            "cancel_auth_started_at": None,
+            "updated_at": datetime.now(WIB).isoformat(),
+        })
+        .eq("id", uid)
+        .eq("status", STATUS_CANCELLING)
+        .eq("cancel_claim_id", claim_id)
+    )
+    query = (query.is_("cancel_auth_started_at", None)
+             if auth_started_at is None
+             else query.eq("cancel_auth_started_at", auth_started_at))
+    try:
+        result = query.select("id").execute()
+        if result.data:
+            return "released"
+    except Exception:  # noqa: BLE001
+        pass
+
+    try:
+        rows = (
+            supabase.table("profiles")
+            .select("id, status, cancel_claim_id, cancel_claimed_at, cancel_auth_started_at")
+            .eq("id", uid).limit(1).execute().data or []
+        )
+    except Exception:  # noqa: BLE001
+        return "ambiguous"
+    if not rows:
+        return "lost"
+    row = rows[0]
+    if (row.get("status") == STATUS_PENDING
+            and row.get("cancel_claim_id") is None
+            and row.get("cancel_claimed_at") is None
+            and row.get("cancel_auth_started_at") is None):
+        return "released"
+    if row.get("status") != STATUS_CANCELLING or row.get("cancel_claim_id") != claim_id:
+        return "lost"
+    return "ambiguous"
+
+
+def _recover_unstarted_cancel_claim(supabase, uid: str, claim_id: str) -> str:
+    """Release a claim only while its UUID still belongs to this pre-Auth path."""
+    try:
+        row = _read_cancel_claim(supabase, uid, claim_id)
+    except Exception:  # noqa: BLE001
+        return "ambiguous"
+    if row is None:
+        return "lost"
+    # This helper is called only before this handler invokes delete_user. The
+    # exact token fences cleanup even if a stale recovery races this request.
+    return _release_cancel_claim(
+        supabase, uid, claim_id, row.get("cancel_auth_started_at")
+    )
+
+
+def _delete_claimed_profile(supabase, uid: str, claim_id: str, auth_started_at: str) -> str:
+    """Delete only the profile still fenced by the exact completed Auth claim."""
+    try:
+        result = (
+            supabase.table("profiles")
+            .delete()
+            .eq("id", uid)
+            .eq("status", STATUS_CANCELLING)
+            .eq("cancel_claim_id", claim_id)
+            .eq("cancel_auth_started_at", auth_started_at)
+            .select("id")
+            .execute()
+        )
+        if result.data:
+            return "deleted"
+    except Exception:  # noqa: BLE001
+        pass
+    try:
+        rows = (
+            supabase.table("profiles")
+            .select("id, status, cancel_claim_id, cancel_auth_started_at")
+            .eq("id", uid).limit(1).execute().data or []
+        )
+    except Exception:  # noqa: BLE001
+        return "ambiguous"
+    if not rows:
+        return "deleted"
+    row = rows[0]
+    if (row.get("status") == STATUS_CANCELLING
+            and row.get("cancel_claim_id") == claim_id
+            and _same_instant(row.get("cancel_auth_started_at"), auth_started_at)):
+        return "ambiguous"
+    return "lost"
 
 
 def is_valid_email(email: str) -> bool:
@@ -142,7 +290,8 @@ def register_admin_users_routes(
 
     # 1. TAMPILAN HALAMAN UTAMA USER & REGISTER
     @app.get("/admin/users", response_class=HTMLResponse)
-    async def manage_users_page(request: Request, current_user: dict = Depends(get_current_user)):
+    @offload_blocking
+    def manage_users_page(request: Request, current_user: dict = Depends(get_current_user)):
         # Proteksi: Cuma admin yang boleh masuk page ini
         if current_user["role"] != "admin":
             raise HTTPException(status_code=403, detail="Akses ditolak! Khusus Super Admin.")
@@ -231,7 +380,8 @@ def register_admin_users_routes(
 
     # 1. PROSES ADMIN BIKIN AKUN USER BARU (KHUSUS ADMIN)
     @app.post("/admin/users/create")
-    async def admin_create_user(
+    @offload_blocking
+    def admin_create_user(
         request: Request,
         email: str = Form(...),
         username: str = Form(...),
@@ -451,12 +601,14 @@ def register_admin_users_routes(
             )
             return RedirectResponse(url="/admin/users?error=email_exists", status_code=303)
 
-        # Dedupe 2: profiles.invited_email (case-insensitive, hanya yang pending). Fail-closed.
+        # Dedupe 2: invited_email case-insensitive untuk pending maupun
+        # cancelling. Klaim yang hasil Auth-nya belum pasti tetap memblokir
+        # undangan baru sampai rekonsiliasi menghapus profil.
         try:
             pending_res = (
                 supabase.table("profiles")
                 .select("id, invited_email")
-                .eq("status", "pending")
+                .in_("status", [STATUS_PENDING, STATUS_CANCELLING])
                 .execute()
             )
             pending_emails = {
@@ -853,7 +1005,8 @@ def register_admin_users_routes(
     # 1d. BATALKAN UNDANGAN USER PENDING (KHUSUS ADMIN)
     @app.post("/admin/users/cancel-invite")
     @limiter.limit("5/minute")
-    async def admin_cancel_invite(
+    @offload_blocking
+    def admin_cancel_invite(
         request: Request,
         target_uid: str = Form(...),
         current_user: dict = Depends(get_current_user),
@@ -882,7 +1035,7 @@ def register_admin_users_routes(
         try:
             snap_res = (
                 supabase.table("profiles")
-                .select("id, full_name, role, status, invited_email, is_protected")
+                .select("id, full_name, role, status, invited_email, is_protected, updated_at")
                 .eq("id", clean_uid)
                 .execute()
             )
@@ -916,57 +1069,217 @@ def register_admin_users_routes(
             )
             return RedirectResponse(url="/admin/users?error=protected_account", status_code=303)
 
-        if profile.get("status") != "pending":
+        snapshot_status = profile.get("status")
+        if snapshot_status == STATUS_CANCELLING:
+            log_activity(
+                current_user, "cancel_invite", "user", clean_uid, username,
+                changes=[{"field": "Status", "old": STATUS_CANCELLING,
+                          "note": "pembatalan lain sedang berjalan atau menunggu rekonsiliasi; Auth tidak disentuh"}],
+                request=request, outcome="rejected",
+            )
+            return RedirectResponse(url="/admin/users?status=cancel_in_progress", status_code=303)
+
+        if snapshot_status != STATUS_PENDING:
             log_activity(
                 current_user, "cancel_invite", "user", clean_uid, username,
                 changes=[
-                    {"field": "Status", "old": profile.get("status"),
+                    {"field": "Status", "old": snapshot_status,
                      "note": "bukan akun pending; pembatalan ditolak"},
                 ],
                 request=request, outcome="rejected",
             )
             return RedirectResponse(url="/admin/users?error=not_pending", status_code=303)
 
+        # KLAIM ATOMIK sebelum operasi Supabase Auth (migrasi 018/019).
+        # Satu UPDATE bersyarat pending -> cancelling mengunci satu klaim lintas
+        # worker. Baris cancelling tidak pernah diambil alih oleh request cancel
+        # kedua; rekonsiliasi hanya dapat membersihkan profil setelah Auth 404.
+        # Bila POST
+        # /activate sudah lebih dulu mengubah baris menjadi 'active', atau
+        # pembatalan lain sudah mengklaim, UPDATE ini mengenai 0 baris dan kita
+        # berhenti TANPA menyentuh Auth, sehingga akun yang sudah aktif tidak
+        # pernah terhapus. Sebaliknya, selama klaim dipegang, klaim aktivasi
+        # (UPDATE ... WHERE status='pending') mengenai 0 baris sehingga password
+        # tidak sempat disetel.
+        claim_id = str(uuid4())
+        claim_time = datetime.now(WIB).isoformat()
         try:
-            supabase.auth.admin.delete_user(clean_uid)
+            claim_query = (
+                supabase.table("profiles")
+                .update({
+                    "status": STATUS_CANCELLING,
+                    "cancel_claim_id": claim_id,
+                    "cancel_claimed_at": claim_time,
+                    "cancel_auth_started_at": None,
+                    "updated_at": claim_time,
+                })
+                .eq("id", clean_uid)
+                .eq("status", STATUS_PENDING)
+                .is_("cancel_claim_id", None)
+            )
+            snapshot_updated_at = profile.get("updated_at")
+            if snapshot_updated_at is None:
+                claim_query = claim_query.is_("updated_at", None)
+            else:
+                claim_query = claim_query.eq("updated_at", snapshot_updated_at)
+            claim_res = claim_query.select("id, cancel_claim_id").execute()
         except Exception as exc:  # noqa: BLE001
-            print(f"[CANCEL INVITE] gagal hapus Auth uid={clean_uid}: {exc}")
+            recovery = _recover_unstarted_cancel_claim(supabase, clean_uid, claim_id)
+            recovered = recovery == "released"
+            print(f"[CANCEL INVITE] klaim pembatalan tidak terkonfirmasi uid={clean_uid}: {type(exc).__name__}")
             log_activity(
                 current_user, "cancel_invite", "user", clean_uid, username,
                 changes=[
                     {"field": "Username", "old": username},
                     {"field": "Email", "old": masked},
-                    {"field": "Error", "note": "hapus akun Auth gagal; profil pending tidak diubah"},
+                    {"field": "Klaim", "note": (
+                        "DB sempat mengembalikan timeout; klaim UUID terverifikasi dan dilepas "
+                        "sebelum operasi Auth dimulai"
+                        if recovered else
+                        "hasil klaim belum pasti; Auth belum dipanggil dan status cancelling dipertahankan"
+                        if recovery == "ambiguous" else
+                        "klaim UUID tidak lagi dimiliki request ini; Auth tidak dipanggil"
+                    )},
+                ],
+                request=request, outcome=("rejected" if recovery == "lost" else "failed"),
+            )
+            if recovered:
+                return RedirectResponse(url="/admin/users?status=cancel_claim_recovered", status_code=303)
+            return RedirectResponse(
+                url=("/admin/users?status=cancel_in_progress" if recovery == "lost"
+                     else "/admin/users?status=cancel_unknown"), status_code=303
+            )
+
+        if not (claim_res.data or []):
+            log_activity(
+                current_user, "cancel_invite", "user", clean_uid, username,
+                changes=[
+                    {"field": "Status", "old": snapshot_status,
+                     "note": "status berubah saat klaim (akun sudah diaktifkan atau dibatalkan proses lain); "
+                             "pembatalan ditolak, akun Auth tidak disentuh"},
+                ],
+                request=request, outcome="rejected",
+            )
+            return RedirectResponse(url="/admin/users?error=not_pending", status_code=303)
+
+        # Token UUID yang disimpan database adalah fencing token kepemilikan.
+        claim_token = (claim_res.data[0] or {}).get("cancel_claim_id")
+        if claim_token != claim_id:
+            recovery = _recover_unstarted_cancel_claim(supabase, clean_uid, claim_id)
+            log_activity(
+                current_user, "cancel_invite", "user", clean_uid, username,
+                changes=[{"field": "Klaim", "note": "UUID klaim tidak cocok; operasi Auth tidak dimulai"}],
+                request=request, outcome="failed",
+            )
+            return RedirectResponse(
+                url=("/admin/users?status=cancel_claim_recovered" if recovery == "released"
+                     else "/admin/users?status=cancel_unknown"), status_code=303
+            )
+
+        # Delete Auth baru boleh dimulai sesudah marker durable terkonfirmasi.
+        auth_started_at = datetime.now(WIB).isoformat()
+        try:
+            started = (
+                supabase.table("profiles")
+                .update({"cancel_auth_started_at": auth_started_at})
+                .eq("id", clean_uid)
+                .eq("status", STATUS_CANCELLING)
+                .eq("cancel_claim_id", claim_token)
+                .is_("cancel_auth_started_at", None)
+                .select("id, cancel_auth_started_at")
+                .execute()
+            )
+        except Exception as exc:  # noqa: BLE001
+            recovery = _recover_unstarted_cancel_claim(supabase, clean_uid, claim_token)
+            released = recovery == "released"
+            log_activity(
+                current_user, "cancel_invite", "user", clean_uid, username,
+                changes=[{"field": "Auth", "note": (
+                    "marker start tidak terkonfirmasi; delete Auth tidak dijalankan dan klaim dilepas"
+                    if released else
+                    "marker start belum terkonfirmasi; delete Auth tidak dijalankan, klaim ditahan untuk rekonsiliasi"
+                )}],
+                request=request, outcome=("failed" if not released else "rejected"),
+            )
+            print(f"[CANCEL INVITE] marker start Auth tidak terkonfirmasi uid={clean_uid}: {type(exc).__name__}")
+            return RedirectResponse(
+                url=("/admin/users?status=cancel_claim_recovered" if released
+                     else "/admin/users?status=cancel_unknown"), status_code=303
+            )
+        if not (started.data or []):
+            log_activity(
+                current_user, "cancel_invite", "user", clean_uid, username,
+                changes=[{"field": "Auth", "note": "klaim berubah sebelum delete dimulai; Auth tidak disentuh"}],
+                request=request, outcome="rejected",
+            )
+            return RedirectResponse(url="/admin/users?status=cancel_in_progress", status_code=303)
+        # Use the database's canonical timestamptz representation for subsequent
+        # PostgREST filters; deployments may return UTC while the app sent WIB.
+        auth_started_at = started.data[0].get("cancel_auth_started_at") or auth_started_at
+
+        try:
+            # supabase 2.31.0 documents a successful delete_user() as None
+            # after the HTTP request succeeds; exceptions alone represent errors.
+            supabase.auth.admin.delete_user(clean_uid)
+        except Exception as exc:  # noqa: BLE001
+            print(f"[CANCEL INVITE] gagal hapus Auth uid={clean_uid}: {type(exc).__name__}")
+            # Only the pinned SDK AuthApiError allowlist is safe to roll back.
+            # 408/429, 404, transport errors, and 5xx remain ambiguous.
+            status_code = _auth_api_status(exc)
+            definitive_failure = status_code in _AUTH_DELETE_DEFINITIVE_STATUSES
+            restore_note = "hasil Auth belum pasti; status cancelling dipertahankan untuk rekonsiliasi"
+            recovery = "ambiguous"
+            if definitive_failure:
+                recovery = _release_cancel_claim(supabase, clean_uid, claim_token, auth_started_at)
+                if recovery == "released":
+                    restore_note = "Auth menolak operasi secara definitif; klaim UUID dilepas kembali ke pending"
+                elif recovery == "lost":
+                    restore_note = "klaim sudah berubah; kompensasi tidak menyentuh pemilik klaim lain"
+                else:
+                    restore_note = "rollback belum terkonfirmasi; klaim cancelling dipertahankan untuk rekonsiliasi"
+            log_activity(
+                current_user, "cancel_invite", "user", clean_uid, username,
+                changes=[
+                    {"field": "Username", "old": username},
+                    {"field": "Email", "old": masked},
+                    {"field": "Error", "note": f"hapus akun Auth gagal; {restore_note}"},
                 ],
                 request=request, outcome="failed",
             )
-            return RedirectResponse(url="/admin/users?error=cancel_failed", status_code=303)
+            return RedirectResponse(
+                url=("/admin/users?error=cancel_failed" if definitive_failure
+                     and recovery == "released" else "/admin/users?status=cancel_unknown"), status_code=303
+            )
 
         partial_failure = False
         cascade_note = "dihapus dari Supabase Auth (profil ikut terhapus via cascade)"
         try:
-            rem_res = supabase.table("profiles").select("id").eq("id", clean_uid).execute()
+            rem_res = (
+                supabase.table("profiles")
+                .select("id, status, cancel_claim_id, cancel_auth_started_at")
+                .eq("id", clean_uid).limit(1).execute()
+            )
             remaining = rem_res.data or []
         except Exception as exc:  # noqa: BLE001
             partial_failure = True
             cascade_note = "akun Auth terhapus, tetapi verifikasi cascade profil gagal"
-            print(f"[CANCEL INVITE] verifikasi cascade profil gagal uid={clean_uid}: {exc}")
+            print(f"[CANCEL INVITE] verifikasi cascade profil gagal uid={clean_uid}: {type(exc).__name__}")
             remaining = []
 
         if not partial_failure and remaining:
-            try:
-                (
-                    supabase.table("profiles")
-                    .delete()
-                    .eq("id", clean_uid)
-                    .eq("status", "pending")
-                    .execute()
-                )
-                cascade_note = "akun Auth terhapus; baris profil pending dibersihkan manual (cascade tidak berjalan)"
-            except Exception as exc:  # noqa: BLE001
+            current = remaining[0]
+            if (current.get("status") != STATUS_CANCELLING
+                    or current.get("cancel_claim_id") != claim_token
+                    or not _same_instant(current.get("cancel_auth_started_at"), auth_started_at)):
                 partial_failure = True
-                cascade_note = "kegagalan parsial: akun Auth terhapus tetapi baris profil sisa gagal dihapus"
-                print(f"[CANCEL INVITE] fallback hapus profil gagal uid={clean_uid}: {exc}")
+                cascade_note = "akun Auth terhapus tetapi klaim profil berubah; cleanup tidak menyentuh klaim lain"
+            else:
+                cleanup = _delete_claimed_profile(supabase, clean_uid, claim_token, auth_started_at)
+                if cleanup == "deleted":
+                    cascade_note = "akun Auth terhapus; profil yang masih dimiliki UUID klaim dibersihkan"
+                else:
+                    partial_failure = True
+                    cascade_note = "akun Auth terhapus tetapi cleanup profil belum terkonfirmasi untuk UUID klaim"
 
         if partial_failure:
             log_activity(
@@ -991,9 +1304,105 @@ def register_admin_users_routes(
         )
         return RedirectResponse(url="/admin/users?status=cancel_success", status_code=303)
 
+    @app.post("/admin/users/reconcile-cancel")
+    @offload_blocking
+    def admin_reconcile_cancel(
+        request: Request,
+        target_uid: str = Form(...),
+        current_user: dict = Depends(get_current_user),
+    ):
+        """Safely finish a cancelling row only when Auth confirms 404.
+
+        This endpoint never calls delete_user, so it cannot overlap an uncertain
+        in-flight delete operation. It is idempotent and fenced by the claim UUID.
+        """
+        if current_user["role"] != "admin":
+            raise HTTPException(status_code=403, detail="Akses ditolak! Khusus Super Admin.")
+        clean_uid = (target_uid or "").strip()
+        try:
+            result = (
+                supabase.table("profiles")
+                .select("id, full_name, status, cancel_claim_id, cancel_auth_started_at")
+                .eq("id", clean_uid)
+                .eq("status", STATUS_CANCELLING)
+                .single().execute()
+            )
+            profile = result.data or {}
+        except Exception:
+            log_activity(current_user, "reconcile_cancel_invite", "user", clean_uid or None,
+                         f"User {clean_uid}", [{"field": "Status", "note": "profil cancelling tidak ditemukan atau gagal dibaca"}],
+                         request=request, outcome="failed")
+            return RedirectResponse(url="/admin/users?error=cancel_failed", status_code=303)
+
+        claim_id = profile.get("cancel_claim_id")
+        username = profile.get("full_name") or f"User {clean_uid}"
+        if not claim_id:
+            log_activity(current_user, "reconcile_cancel_invite", "user", clean_uid, username,
+                         [{"field": "Klaim", "note": "token klaim tidak ada; baris tidak diubah"}],
+                         request=request, outcome="failed")
+            return RedirectResponse(url="/admin/users?error=cancel_failed", status_code=303)
+
+        auth_started_at = profile.get("cancel_auth_started_at")
+        if auth_started_at is None:
+            # The protocol never invokes Auth until this marker is durable.
+            # An old unstarted claim can therefore be released by UUID CAS.
+            released = _release_cancel_claim(supabase, clean_uid, claim_id, None)
+            if released == "released":
+                log_activity(current_user, "reconcile_cancel_invite", "user", clean_uid, username,
+                             [{"field": "Klaim", "note": "delete Auth belum dimulai; UUID klaim dilepas kembali ke pending"}],
+                             request=request, outcome="success")
+                return RedirectResponse(url="/admin/users?status=cancel_claim_recovered", status_code=303)
+            log_activity(current_user, "reconcile_cancel_invite", "user", clean_uid, username,
+                         [{"field": "Klaim", "note": "release klaim belum terkonfirmasi; tidak ada operasi Auth yang dijalankan"}],
+                         request=request, outcome="failed")
+            return RedirectResponse(
+                url=("/admin/users?status=cancel_in_progress" if released == "lost"
+                     else "/admin/users?status=cancel_unknown"), status_code=303
+            )
+
+        auth_missing = False
+        try:
+            auth_result = supabase.auth.admin.get_user_by_id(clean_uid)
+            # supabase 2.31.0 returns UserResponse(user=User) on success. An
+            # empty body/object or user=None is not proof of non-existence.
+            auth_user = getattr(auth_result, "user", None) if auth_result is not None else None
+            if auth_user is None:
+                log_activity(current_user, "reconcile_cancel_invite", "user", clean_uid, username,
+                             [{"field": "Auth", "note": "respons get_user_by_id kosong/tidak valid; profil tetap cancelling"}],
+                             request=request, outcome="failed")
+                return RedirectResponse(url="/admin/users?status=cancel_unknown", status_code=303)
+        except Exception as exc:  # noqa: BLE001
+            auth_missing = isinstance(exc, AuthApiError) and _auth_api_status(exc) == 404
+            if not auth_missing:
+                log_activity(current_user, "reconcile_cancel_invite", "user", clean_uid, username,
+                             [{"field": "Auth", "note": "keadaan Auth belum bisa dipastikan; status cancelling dipertahankan"}],
+                             request=request, outcome="failed")
+                return RedirectResponse(url="/admin/users?status=cancel_unknown", status_code=303)
+
+        if not auth_missing:
+            log_activity(current_user, "reconcile_cancel_invite", "user", clean_uid, username,
+                         [{"field": "Auth", "note": "akun Auth masih ada; tidak ada penghapusan ulang"}],
+                         request=request, outcome="failed")
+            return RedirectResponse(url="/admin/users?status=cancel_still_exists", status_code=303)
+
+        cleanup = _delete_claimed_profile(supabase, clean_uid, claim_id, auth_started_at)
+        if cleanup != "deleted":
+            log_activity(current_user, "reconcile_cancel_invite", "user", clean_uid, username,
+                         [{"field": "Profil", "note": "Auth 404 valid; cleanup tidak dapat dipastikan untuk UUID klaim saat ini"}],
+                         request=request, outcome="failed")
+            return RedirectResponse(
+                url=("/admin/users?status=cancel_in_progress" if cleanup == "lost"
+                     else "/admin/users?status=cancel_unknown"), status_code=303
+            )
+        log_activity(current_user, "reconcile_cancel_invite", "user", clean_uid, username,
+                     [{"field": "Auth", "note": "Auth terverifikasi tidak ada; profil cancelling dibersihkan"}],
+                     request=request, outcome="success")
+        return RedirectResponse(url="/admin/users?status=cancel_reconciled", status_code=303)
+
     # 2. PROSES RESET PASSWORD USER (KHUSUS ADMIN)
     @app.post("/admin/users/reset-password")
-    async def admin_reset_password(
+    @offload_blocking
+    def admin_reset_password(
         request: Request,
         target_uid: str = Form(...),
         new_password: str = Form(...),
@@ -1072,7 +1481,8 @@ def register_admin_users_routes(
 
     # 3. PROSES UPDATE ROLE USER (POST)
     @app.post("/admin/users/update-role")
-    async def update_user_role(
+    @offload_blocking
+    def update_user_role(
         request: Request,
         target_uid: str = Form(...),
         new_role: str = Form(...),
@@ -1139,7 +1549,8 @@ def register_admin_users_routes(
             return RedirectResponse(url="/admin/users?error=update_failed", status_code=303)
 
     @app.post("/admin/users/delete")
-    async def delete_user(
+    @offload_blocking
+    def delete_user(
         request: Request,
         target_uid: str = Form(...),
         current_user: dict = Depends(get_current_user)

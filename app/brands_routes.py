@@ -9,6 +9,7 @@ from app.file_validation import validate_pdf_bytes
 from app.flash_cookie import clean_visible_text, delete_flash_cookie, get_flash_cookie, set_flash_cookie
 from app import object_store
 from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse
+from app.offload import offload_blocking
 
 WIB = ZoneInfo("Asia/Jakarta")
 
@@ -24,7 +25,8 @@ def register_brands_routes(
     #                     MODUL KELOLA MERK (BRAND)
     # =====================================================================
     @app.post("/brands/add")
-    async def add_brand(
+    @offload_blocking
+    def add_brand(
         request: Request,
         producer_name: str = Form(...),
         brand_name: str = Form(...),

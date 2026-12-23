@@ -86,12 +86,33 @@ class FakeTable:
         self._update_payload = None
         self._is_delete = False
         self._eqs = []
+        self._ins = []
+        self._iss = []
+        self._single = False
+        self._limit = None
 
     def select(self, *cols):
         return self
 
     def eq(self, key, value):
         self._eqs.append((key, value))
+        return self
+
+    # in_ dipakai untuk menutup undangan ganda selama status cancelling.
+    def in_(self, key, values):
+        self._ins = getattr(self, "_ins", []) + [(key, list(values))]
+        return self
+
+    def is_(self, key, value):
+        self._iss = getattr(self, "_iss", []) + [(key, value)]
+        return self
+
+    def single(self):
+        self._single = True
+        return self
+
+    def limit(self, value):
+        self._limit = value
         return self
 
     def insert(self, payload):
@@ -119,17 +140,38 @@ class FakeTable:
             fake.updates.append((self.name, list(self._eqs), dict(self._update_payload)))
             if fake.update_error is not None:
                 raise fake.update_error
-            return SimpleNamespace(data=[self._update_payload], error=None)
+            # Terapkan ke baris yang cocok supaya status klaim ('cancelling')
+            # terlihat oleh langkah berikutnya (return data tetap payload).
+            matched = []
+            for r in fake.profile_rows:
+                eq_ok = all(r.get(k) == v for k, v in self._eqs)
+                is_ok = all((r.get(k) is None if v in (None, "null") else r.get(k) == v)
+                            for k, v in self._iss)
+                if eq_ok and is_ok:
+                    r.update(self._update_payload)
+                    matched.append(dict(r))
+            if (self._update_payload.get("status") == "cancelling"
+                    and fake.claim_update_after_commit_error is not None):
+                error = fake.claim_update_after_commit_error
+                fake.claim_update_after_commit_error = None
+                raise error
+            return SimpleNamespace(data=matched, error=None)
 
         if self._is_delete:
             fake.profile_deletes.append((self.name, list(self._eqs)))
             if fake.profile_delete_error is not None:
                 raise fake.profile_delete_error
+            deleted = [r for r in fake.profile_rows
+                       if all(r.get(k) == v for k, v in self._eqs)
+                       and all((r.get(k) is None if v in (None, "null") else r.get(k) == v)
+                               for k, v in self._iss)]
             fake.profile_rows = [
                 r for r in fake.profile_rows
-                if not all(r.get(k) == v for k, v in self._eqs)
+                if not (all(r.get(k) == v for k, v in self._eqs)
+                        and all((r.get(k) is None if v in (None, "null") else r.get(k) == v)
+                                for k, v in self._iss))
             ]
-            return SimpleNamespace(data=[], error=None)
+            return SimpleNamespace(data=[dict(r) for r in deleted], error=None)
 
         if self.name != "profiles":
             return SimpleNamespace(data=[], error=None)
@@ -143,6 +185,14 @@ class FakeTable:
         if fake.select_calls >= 2 and fake.verify_select_error is not None:
             raise fake.verify_select_error
 
+        if (fake.claim_read_error is not None
+                and any(k == "cancel_claim_id" for k, _ in self._eqs)):
+            raise fake.claim_read_error
+
+        if self._ins and self._ins == [("status", ["pending", "cancelling"])]:
+            if fake.pending_query_error is not None:
+                raise fake.pending_query_error
+            return SimpleNamespace(data=list(fake.pending_rows), error=None)
         if len(self._eqs) == 1 and self._eqs[0][0] == "status":
             if fake.pending_query_error is not None:
                 raise fake.pending_query_error
@@ -151,6 +201,14 @@ class FakeTable:
         rows = list(fake.profile_rows)
         for key, value in self._eqs:
             rows = [r for r in rows if r.get(key) == value]
+        for key, value in self._iss:
+            rows = [r for r in rows if r.get(key) is None] if value in (None, "null") else [r for r in rows if r.get(key) == value]
+        if self._limit is not None:
+            rows = rows[:self._limit]
+        if self._single:
+            if len(rows) != 1:
+                raise RuntimeError("single row not found")
+            return SimpleNamespace(data=rows[0])
         return SimpleNamespace(data=rows, error=None)
 
 
@@ -165,6 +223,7 @@ class FakeAuthAdmin:
         self.generate_link_error = None
         self.delete_error = None
         self.auth_user_missing = False
+        self.get_user_result = ...
         self.cascade_delete = opts.get("cascade_delete", False)
         self.email_confirmed_at = None
         self.auth_user_email = opts.get("auth_user_email", "")
@@ -177,6 +236,8 @@ class FakeAuthAdmin:
         self.get_user_calls.append(uid)
         if self.get_user_error is not None:
             raise self.get_user_error
+        if self.get_user_result is not ...:
+            return self.get_user_result
         if self.auth_user_missing:
             return SimpleNamespace(user=None)
         return SimpleNamespace(
@@ -201,6 +262,8 @@ class FakeAuthAdmin:
         self.deleted_users.append(uid)
         if self.delete_error is not None:
             raise self.delete_error
+        if self.fake.after_auth_delete is not None:
+            self.fake.after_auth_delete(uid)
         if self.cascade_delete:
             self.fake.profile_rows = [r for r in self.fake.profile_rows if r.get("id") != uid]
 
@@ -240,6 +303,9 @@ class FakeSupabase:
         self.insert_errors = list(opts.get("insert_errors", []))
         self.select_error = opts.get("select_error")
         self.update_error = opts.get("update_error")
+        self.claim_update_after_commit_error = opts.get("claim_update_after_commit_error")
+        self.claim_read_error = opts.get("claim_read_error")
+        self.after_auth_delete = opts.get("after_auth_delete")
         self.profile_delete_error = opts.get("profile_delete_error")
         self.initial_select_error = opts.get("initial_select_error")
         self.verify_select_error = opts.get("verify_select_error")
@@ -392,6 +458,12 @@ def invoke_resend(app, target_uid=RESEND_TARGET_UID, user=None):
 
 def invoke_cancel(app, target_uid=CANCEL_TARGET_UID, user=None):
     endpoint = app.routes[("POST", "/admin/users/cancel-invite")]
+    actor = dict(ADMIN) if user is None else dict(user)
+    return asyncio.run(endpoint(SimpleNamespace(), target_uid=target_uid, current_user=actor))
+
+
+def invoke_reconcile(app, target_uid=CANCEL_TARGET_UID, user=None):
+    endpoint = app.routes[("POST", "/admin/users/reconcile-cancel")]
     actor = dict(ADMIN) if user is None else dict(user)
     return asyncio.run(endpoint(SimpleNamespace(), target_uid=target_uid, current_user=actor))
 
@@ -1082,9 +1154,11 @@ def test_happy_path_cascade():
 
 
 def test_auth_delete_failure_and_partial_failures():
+    from supabase_auth.errors import AuthApiError
     # Auth delete_user gagal -> cancel_failed, profil tetap ada
     app, supabase, logs = build_cancel()
-    supabase.auth.admin.delete_error = RuntimeError("auth delete error")
+    rejected = AuthApiError("auth delete error", 400, None)
+    supabase.auth.admin.delete_error = rejected
     res = invoke_cancel(app)
     check("delete_user gagal -> error=cancel_failed", "error=cancel_failed" in location(res))
     check("delete_user gagal -> profiles.delete TIDAK dipanggil", supabase.profile_deletes == [])
@@ -1092,15 +1166,32 @@ def test_auth_delete_failure_and_partial_failures():
     check("delete_user gagal -> outcome failed", last_log(logs)[1]["outcome"] == "failed")
     check("delete_user gagal -> email mentah tidak bocor", not cancel_email_leaked(logs))
 
+    # Timeout adalah hasil ambigu: jangan membuka kembali aktivasi atau retry
+    # penghapusan Auth melalui request kedua.
+    app, supabase, logs = build_cancel()
+    supabase.auth.admin.delete_error = TimeoutError("auth request timed out")
+    res = invoke_cancel(app)
+    row = supabase.profile_rows[0]
+    check("delete_user timeout -> status cancelling dipertahankan",
+          row.get("status") == "cancelling", repr(row))
+    check("delete_user timeout -> claim UUID tetap tersimpan",
+          bool(row.get("cancel_claim_id")) and bool(row.get("cancel_claimed_at")), repr(row))
+    check("delete_user timeout -> hasil UI meminta rekonsiliasi",
+          "status=cancel_unknown" in location(res), location(res))
+    res = invoke_cancel(app)
+    check("request kedua tidak mengambil alih klaim atau menghapus Auth lagi",
+          len(supabase.auth.admin.deleted_users) == 1 and "status=cancel_in_progress" in location(res),
+          location(res))
+
     # Cascade tidak jalan, fallback delete pending sukses -> cancel_success
     app, supabase, logs = build_cancel()
     supabase.auth.admin.cascade_delete = False
     res = invoke_cancel(app)
     check("cascade tidak jalan + fallback sukses -> status=cancel_success",
           "status=cancel_success" in location(res), location(res))
-    check("cascade tidak jalan -> fallback delete bersyarat status=pending",
+    check("cascade tidak jalan -> fallback delete bersyarat status=cancelling (baris yang diklaim)",
           len(supabase.profile_deletes) == 1
-          and ("status", "pending") in supabase.profile_deletes[0][1])
+          and ("status", "cancelling") in supabase.profile_deletes[0][1])
     check("cascade tidak jalan -> profil akhirnya terhapus", supabase.profile_rows == [])
     check("cascade tidak jalan -> outcome success", last_log(logs)[1]["outcome"] == "success")
 
@@ -1126,6 +1217,140 @@ def test_auth_delete_failure_and_partial_failures():
     check("initial select gagal -> error=cancel_failed", "error=cancel_failed" in location(res))
     check("initial select gagal -> delete_user TIDAK dipanggil",
           supabase.auth.admin.deleted_users == [])
+
+
+def test_claim_commit_timeout_recovers_only_unstarted_claim():
+    app, supabase, logs = build_cancel(
+        claim_update_after_commit_error=TimeoutError("response lost after database commit")
+    )
+    res = invoke_cancel(app)
+    row = supabase.profile_rows[0]
+    check("claim response timeout setelah commit -> klaim UUID diverifikasi lalu dilepas",
+          row.get("status") == "pending" and row.get("cancel_claim_id") is None,
+          repr(row))
+    check("claim response timeout -> delete Auth belum dipanggil",
+          supabase.auth.admin.deleted_users == [])
+    check("claim response timeout -> audit menyebut pemulihan sebelum Auth",
+          "cancel_claim_recovered" in location(res)
+          and "Auth dimulai" in str(last_log(logs)[1]), repr(last_log(logs)))
+
+    app, supabase, logs = build_cancel(
+        claim_update_after_commit_error=TimeoutError("response lost after database commit"),
+        claim_read_error=TimeoutError("claim verification unavailable"),
+    )
+    res = invoke_cancel(app)
+    row = supabase.profile_rows[0]
+    check("claim timeout + readback gagal -> cancelling dipertahankan",
+          row.get("status") == "cancelling" and row.get("cancel_claim_id"), repr(row))
+    check("claim timeout + readback gagal -> Auth tidak disentuh",
+          supabase.auth.admin.deleted_users == [])
+    check("claim timeout + readback gagal -> audit/flash ambiguous",
+          "status=cancel_unknown" in location(res)
+          and last_log(logs)[1]["outcome"] == "failed")
+
+
+def test_reconcile_only_releases_unstarted_or_confirmed_not_found():
+    # A stale claim with no Auth-start marker is safe to release by claim UUID.
+    claim_id = "10000000-0000-4000-8000-000000000001"
+    row = default_cancel_pending_row(
+        status="cancelling", cancel_claim_id=claim_id,
+        cancel_claimed_at="2026-01-01T00:00:00+00:00", cancel_auth_started_at=None,
+    )
+    app, supabase, logs = build_cancel(profile_rows=[row])
+    res = invoke_reconcile(app)
+    current = supabase.profile_rows[0]
+    check("stale unstarted claim -> recovered to pending without Auth GET",
+          current.get("status") == "pending" and not supabase.auth.admin.get_user_calls)
+    check("stale unstarted claim -> recovery response and audit are accurate",
+          "cancel_claim_recovered" in location(res)
+          and last_log(logs)[1]["outcome"] == "success")
+
+    started = default_cancel_pending_row(
+        status="cancelling", cancel_claim_id=claim_id,
+        cancel_claimed_at="2026-01-01T00:00:00+00:00",
+        cancel_auth_started_at="2026-01-01T00:01:00+00:00",
+    )
+    invalid_results = [None, SimpleNamespace(user=None), SimpleNamespace()]
+    for index, invalid in enumerate(invalid_results):
+        app, supabase, _logs = build_cancel(profile_rows=[dict(started)])
+        supabase.auth.admin.get_user_result = invalid
+        res = invoke_reconcile(app)
+        check(f"Auth GET invalid response {index} -> profil tetap cancelling",
+              len(supabase.profile_rows) == 1
+              and supabase.profile_rows[0].get("status") == "cancelling"
+              and "status=cancel_unknown" in location(res))
+
+    generic_not_found = RuntimeError("not an SDK AuthApiError")
+    generic_not_found.status = 404
+    app, supabase, _logs = build_cancel(profile_rows=[dict(started)])
+    supabase.auth.admin.get_user_error = generic_not_found
+    res = invoke_reconcile(app)
+    check("generic exception status=404 is not valid Auth not-found proof",
+          len(supabase.profile_rows) == 1 and "status=cancel_unknown" in location(res))
+
+    from supabase_auth.errors import AuthApiError
+    app, supabase, logs = build_cancel(profile_rows=[dict(started)])
+    supabase.auth.admin.get_user_error = AuthApiError("user not found", 404, "user_not_found")
+    res = invoke_reconcile(app)
+    check("SDK AuthApiError 404 -> profile cleanup is allowed",
+          supabase.profile_rows == [] and "status=cancel_reconciled" in location(res))
+    check("SDK AuthApiError 404 cleanup is fenced by claim UUID and start marker",
+          len(supabase.profile_deletes) == 1
+          and ("cancel_claim_id", claim_id) in supabase.profile_deletes[0][1]
+          and ("cancel_auth_started_at", started["cancel_auth_started_at"]) in supabase.profile_deletes[0][1])
+
+
+def test_auth_delete_408_is_ambiguous_and_success_cleanup_is_fenced():
+    from supabase_auth.errors import AuthApiError
+    ambiguous_errors = [
+        ("HTTP 408", AuthApiError("request timeout", 408, "request_timeout")),
+        ("HTTP 429", AuthApiError("rate limited", 429, "over_request_rate_limit")),
+        ("HTTP 500", AuthApiError("server error", 500, "unexpected_failure")),
+        ("connection", ConnectionError("connection reset")),
+        ("generic 404", type("Generic404", (Exception,), {"status": 404})()),
+    ]
+    for label, ambiguous in ambiguous_errors:
+        app, supabase, logs = build_cancel()
+        supabase.auth.admin.delete_error = ambiguous
+        res = invoke_cancel(app)
+        check(f"{label} delete Auth -> cancelling dipertahankan",
+              supabase.profile_rows[0].get("status") == "cancelling"
+              and "status=cancel_unknown" in location(res))
+        check(f"{label} delete Auth -> audit gagal dan profil tidak dibersihkan",
+              last_log(logs)[1]["outcome"] == "failed" and supabase.profile_deletes == [])
+
+    def replace_claim_after_auth(_uid):
+        supabase.profile_rows[0]["cancel_claim_id"] = "20000000-0000-4000-8000-000000000002"
+
+    app, supabase, logs = build_cancel(cascade_delete=False)
+    supabase.after_auth_delete = replace_claim_after_auth
+    res = invoke_cancel(app)
+    check("successful Auth delete + stale owner -> cleanup tidak menghapus claim lain",
+          len(supabase.profile_rows) == 1
+          and supabase.profile_rows[0].get("cancel_claim_id") == "20000000-0000-4000-8000-000000000002")
+    check("successful Auth delete + stale owner -> audit bukan sukses palsu",
+          "error=cancel_partial" in location(res)
+          and last_log(logs)[1]["outcome"] == "failed")
+
+
+def test_auth_delete_definitive_status_allowlist_is_exact():
+    from supabase_auth.errors import AuthApiError
+    for status in (400, 401, 403, 422):
+        app, supabase, _logs = build_cancel()
+        supabase.auth.admin.delete_error = AuthApiError("definitively rejected", status, None)
+        res = invoke_cancel(app)
+        check(f"AuthApiError {status} definitif -> rollback pending fenced UUID",
+              supabase.profile_rows[0].get("status") == "pending"
+              and supabase.profile_rows[0].get("cancel_claim_id") is None
+              and "error=cancel_failed" in location(res))
+
+    # A non-allowlisted client status is ambiguous and must not reopen activation.
+    app, supabase, _logs = build_cancel()
+    supabase.auth.admin.delete_error = AuthApiError("other client response", 409, None)
+    res = invoke_cancel(app)
+    check("AuthApiError 409 di luar allowlist -> cancelling tetap dikunci",
+          supabase.profile_rows[0].get("status") == "cancelling"
+          and "status=cancel_unknown" in location(res))
 
 
 # ---------------------------------------------------------------------------
@@ -1163,10 +1388,14 @@ ALL_TESTS = (
     test_auth_confirmed_rejected_and_errors,
     test_resend_happy_path,
     test_mailer_statuses_and_link_failures,
-    # D. cancel (3)
+    # D. cancel (7)
     test_guards_and_non_pending,
     test_happy_path_cascade,
     test_auth_delete_failure_and_partial_failures,
+    test_claim_commit_timeout_recovers_only_unstarted_claim,
+    test_reconcile_only_releases_unstarted_or_confirmed_not_found,
+    test_auth_delete_408_is_ambiguous_and_success_cleanup_is_fenced,
+    test_auth_delete_definitive_status_allowlist_is_exact,
 )
 
 

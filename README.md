@@ -21,7 +21,7 @@ Sistem otomasi berbasis web untuk menyusun, mengelola, dan menggenerasi **Dokume
 | **Analisis PO** (`/po-analytics`) | Halaman analitik terpisah dari modul Produksi. KPI Total PO/qty, komposisi per kuartal, grafik donat proporsi per perusahaan, **grafik kombinasi batang + garis jumlah PO & qty pcs per kuartal per perusahaan** (dua sumbu), Top 5 produk menurut PO/qty, Top 5 produk belum ada Laporan Uji SIG, serta tabel rincian qty per produk dan per merek dengan selector 5/10/25/100 client-side. Filter **tahun**, **kuartal**, **urutan**, dan **tab per perusahaan** (`Semua` / `PT Erfi` / `PT Heka`). Banner amber "PO belum punya item" yang menyebutkan jumlahnya dan daftar nomor PO-nya — pemisahan eksplisit antara *PO tanpa item* dan *PO tidak ada*. | ✅ **Selesai** |
 | **Filter & Pencarian Produksi** | `/purchase-orders` punya filter **tahun** (termasuk "Semua Tahun"), **kuartal** (Q1–Q4, default = kuartal berjalan WIB, dinaikkan ke kuartal tertinggi yang benar-benar berisi data), dan **perusahaan** — termasuk opsi **"Tanpa item"** untuk PO yang belum punya item, karena `purchase_orders` tidak punya kolom perusahaan. Disimpan di cookie `po_filter`. Pencarian realtime No. PO + nama produk. Pengurutan tanggal null diletakkan terakhir. | ✅ **Selesai** |
 | **PO Rework** | Kolom `purchase_orders.jenis_po` (`migration/002_add_jenis_po.sql`) untuk menandai PO perbaikan/rework. Di `/po-analytics`, PO Rework **tetap dihitung sebagai jumlah PO** tetapi **qty pcs-nya tidak ikut dijumlahkan** — sehingga KPI PO dan qty tidak sama-sama naik. Diberi tanda lewat `migration/tag_rework_po.py`. Banner di analisis memberi tahu bila kolom ini belum ada di database. | ✅ **Selesai** |
-| **Toolkit Migrasi Data** | Folder `migration/` berisi 14 file SQL skema (001–015; 009 tidak dipakai) + skrip migrasi data & rollback + skrip audit/backfill storage (`audit_storage.py`, `backfill_r2_urls.py`, `verify_r2_readiness.py`), semuanya mengikuti pola yang sama: **read-only secara default**, hanya menulis dengan `--execute --yes`, `--dry-run` menulis laporan CSV/JSON tanpa menyentuh database, dan **manifest** berisi id baris yang tertulis untuk keperluan rollback. Lihat §Migrasi Data. | ✅ **Selesai** |
+| **Toolkit Migrasi Data** | Folder `migration/` berisi file SQL skema 001–019 (009 tidak dipakai) + skrip migrasi data & rollback + skrip audit/backfill storage (`audit_storage.py`, `backfill_r2_urls.py`, `verify_r2_readiness.py`). Skrip data tetap read-only secara default dan hanya menulis dengan `--execute --yes`. Lihat §Migrasi Data. | ✅ **Selesai** |
 | **Manajemen Dokumen Perusahaan** | Halaman admin khusus (`/admin/company-documents`) untuk mengelola **7 jenis dokumen statis per-perusahaan** (NIB, Sertifikat CPKB, Surat Tidak Pidana, Protap No. Batch, Protap Pemeriksaan Produk Jadi, CV Safety Assessor, **SOP CPKB Pemeriksaan Bahan Baku**) yang dipakai lintas Bab I, III, dan IV saat generate PDF DIP. Upload file via UI (bucket `legal-documents` & `raw-material-docs`), upsert otomatis ke 5 tabel terkait, tercatat di `activity_logs`. Laporan Monitoring Efek Samping (NIES) adalah dokumen per-produk yang di-generate dari Tab Bab 4 — bukan dokumen statis perusahaan. | ✅ **Selesai** |
 | **Spesifikasi Produk Jadi (PT Erfi)** | Form input spesifikasi QC produk jadi dengan template default 5 section, auto-fill dari Informasi Dasar (`no_na_produk`, `netto`, `acc_sampel`), generate PDF meniru format dokumen QC resmi PT Erfi. Tabel `product_finished_specs`. Hanya untuk `PT Erfi`; produk PT Heka mendapat 303 ke halaman edit. | ✅ **Selesai** |
 | **Field Peringatan & Penyimpanan** | Field `peringatan` & `penyimpanan` di form Tambah/Edit Produk, otomatis muncul di dokumen Bab IV (Text Design), Formula Kualitatif & Kuantitatif, dan Export Excel — **hanya bila diisi** (bukan NULL, kosong, atau `-`). | ✅ **Selesai** |
@@ -183,13 +183,13 @@ Semua dipin dengan versi exact:
 git clone https://github.com/coretail/dip-automation-system.git
 cd dip-automation-system
 
-python -m venv venv
-# Windows:
-venv\Scripts\activate
+# Windows PowerShell (interpreter Python 3.15.3):
+py -3.15 -m venv venv\runtime315
+.\venv\runtime315\Scripts\python.exe -m pip install -r requirements.txt -r requirements-ci.txt
 # Linux/macOS:
+python3.15 -m venv venv
 source venv/bin/activate
-
-pip install -r requirements.txt
+python -m pip install -r requirements.txt -r requirements-ci.txt
 ```
 
 > Disarankan juga memasang **Pillow** dan **python-dotenv** yang belum tercantum di `requirements.txt` (lihat catatan di atas).
@@ -221,6 +221,9 @@ TRUSTED_PROXY_HOPS=1
 **Perintah development lokal (wajib lewat launcher staging agar guard isolasi staging/produksi aktif):**
 
 ```bash
+# Windows PowerShell:
+.\venv\runtime315\Scripts\python.exe scripts/run_staging_8017.py
+# Linux/macOS:
 python scripts/run_staging_8017.py
 ```
 
@@ -264,10 +267,13 @@ Skema produksi tidak dikelola otomatis. Jalankan file SQL di folder `migration/`
 | 014 | `migration/014_add_raw_material_journal_link.sql` | Kolom `journal_link` (nullable `text` + CHECK: URL http(s), maks 2048 karakter) di `raw_materials` | Link jurnal/literatur keselamatan bahan baku tidak bisa disimpan lewat form Tambah/Edit Bahan Baku |
 | 015 | `migration/015_add_profile_invite_status.sql` | Kolom `status`, `invited_at`, `invited_by`, `invited_email` di `profiles` + sequence & RPC `next_invite_username()` | Alur undangan user baru (status pending/active & username otomatis) tidak tersedia |
 | 016 | `migration/016_add_analisa_produk_jadi_file_url.sql` | Kolom `analisa_produk_jadi_file_url` (nullable `text`) di `products` | Slot upload PDF "5. Analisa Produk Jadi" PT Erfi tidak bisa disimpan atau dihapus |
+| 017 | `migration/017_atomic_raw_material_variant_ops.sql` | RPC atomik hapus/set-default varian bahan baku, lock baris induk dan jaga minimal satu varian | Hapus/set-default varian bersamaan dapat menghapus varian terakhir atau merusak default |
+| 018 | `migration/018_profile_status_cancelling.sql` | Tambah status `cancelling` pada CHECK `profiles.status` | Klaim pembatalan undangan gagal sebelum penghapusan Auth |
+| 019 | `migration/019_profile_cancel_claim_ownership.sql` | UUID kepemilikan klaim pembatalan, konsistensi status, index email unik untuk pending/cancelling | Request pembatalan ganda dapat mengambil alih klaim atau membuat undangan email ganda |
 
-> Angka `009` sengaja tidak dipakai (dicadangkan migrasi lain). Semua file SQL dijalankan manual lewat Supabase SQL Editor (atau Management API atas otorisasi eksplisit), staging lebih dulu. Nomor migrasi berikutnya adalah **017**.
+> Angka `009` sengaja tidak dipakai (dicadangkan migrasi lain). Migrasi 017–019 dijalankan di staging pada 2026-12-22 melalui Supabase API setelah pre-check. Produksi belum diubah. Nomor migrasi berikutnya adalah **020**.
 
-Status eksekusi (per 2026-11-09; diperbarui 2026-12-03): 007 dan 013 dikonfirmasi dijalankan; 001-004, 006, 008, 010, 011, 012 "belum diverifikasi: jalankan query pengecekan" (lihat subbagian "Cek status migrasi" di panduan). 005 adalah perubahan data, tidak dapat dibuktikan lewat skema. 014 (`journal_link`) menunggu eksekusi manual staging → produksi sebelum merge PR `feat/rm-journal-link-field`. 016 (`analisa_produk_jadi_file_url`) diverifikasi dijalankan di staging dan produksi pada 2026-12-03.
+Status eksekusi (per 2026-12-22): 007 dan 013 dikonfirmasi dijalankan; 017, 018, dan 019 berhasil diterapkan dan diverifikasi di staging untuk PR #148. Produksi belum diubah dan memerlukan persetujuan terpisah. Status historis 001–016 tetap mengikuti catatan di panduan.
 
 ---
 
@@ -324,7 +330,7 @@ dip-automation-system/
 │   │   └── images/             # logo_erfi, logo_heka, kop_erfi, kop_heka, apt, favicon
 │   └── templates/              # 18 halaman extend base.html + template PDF/partial tersendiri
 ├── migration/                  # Toolkit migrasi data (SQL skema di-commit; skrip & data tidak)
-├── tests/                      # 31 skrip pure-local di CI (29 test_*.py + 2 verify_*.py), ditambah E2E staging dan verifikasi DB live
+├── tests/                      # 37 skrip pure-local di CI (34 test_*.py + 3 verify_*.py), ditambah E2E staging dan verifikasi DB live
 ├── scripts/                    # Launcher staging (run_staging_8017.py) & util pendukung
 ├── tools/                      # Util pemeriksaan (kontras tema)
 ├── requirements.txt            # 15 dependensi, semua dipin exact
@@ -334,7 +340,35 @@ dip-automation-system/
 
 Job `quality` menunggu seluruh matriks kompatibilitas. Skrip pure-local berjalan di Ubuntu dengan Python 3.11.18 dan 3.15.3 serta di Windows dengan Python 3.15.3.
 
-Skrip pure-local yang terdaftar di CI: `test_storage_r2.py`, `test_security_guards.py`, `test_auth_matrix.py`, `test_audit_regressions.py`, `test_dip_public.py`, `test_log_activity_normalize.py`, `test_env_guard.py`, `test_raw_materials.py`, `test_profile_and_display_name.py`, `test_notes_author_resolution.py`, `test_greeting_cache_guard.py`, `test_tenant_guards.py`, `test_bab2_qc_mengetahui.py`, `test_access_log_redaction.py`, `test_auth_profile_fail_closed.py`, `test_csrf_guard.py`, `test_journal_links.py`, `test_pagination_and_ed.py`, `test_greeting_budget.py`, `test_mailer.py`, `test_invite_admin.py`, `test_invite_activation.py`, `test_invite_rate_limit.py`, `test_invite_login_message.py`, `test_batch_coding_pdf.py`, `test_invite_ui.py`, `test_flash_cookie.py`, `test_bab3_documents.py`, `test_python_upgrade_prep.py`, `verify_po_analytics_detail.py`, dan `verify_product_attachments.py`. Test baru harus ditambahkan ke whitelist `!/tests/nama.py` karena `/tests/*` di-ignore. Skrip `e2e_*.py` memerlukan staging; `verify_audit_db_state.py` memeriksa database dan tetap di luar CI.
+Skrip pure-local yang terdaftar di CI (daftar lengkap ada di `.github/workflows/ci.yml`): `test_storage_r2.py`, `test_security_guards.py`, `test_safe_fetch_log_reason.py`, `test_auth_matrix.py`, `test_audit_regressions.py`, `test_dip_public.py`, `test_log_activity_normalize.py`, `test_env_guard.py`, `test_raw_materials.py`, `test_profile_and_display_name.py`, `test_notes_author_resolution.py`, `test_greeting_cache_guard.py`, `test_tenant_guards.py`, `test_bab2_qc_mengetahui.py`, `test_access_log_redaction.py`, `test_auth_profile_fail_closed.py`, `test_csrf_guard.py`, `test_journal_links.py`, `test_pagination_and_ed.py`, `test_greeting_budget.py`, `test_mailer.py`, `test_invite_admin.py`, `test_invite_activation.py`, `test_invite_rate_limit.py`, `test_invite_login_message.py`, `test_batch_coding_pdf.py`, `test_invite_ui.py`, `verify_po_analytics_detail.py`, `verify_product_attachments.py`, `test_flash_cookie.py`, `test_bab3_documents.py`, `test_python_upgrade_prep.py`, `test_lazy_imports_pdf.py`, `test_lazy_import_warmup.py`, `test_request_timing_filter.py`, `test_offload.py`, dan `test_concurrency_guards.py`. Test baru harus ditambahkan ke whitelist `!/tests/nama.py` karena `/tests/*` di-ignore. Skrip `e2e_*.py` memerlukan staging; `verify_audit_db_state.py` memeriksa database dan tetap di luar CI.
+
+#### Menjalankan tes lokal di Windows dengan Python 3.15.3
+
+Gunakan interpreter eksplisit berikut agar tes tidak mengambil Python lain dari PATH:
+
+```powershell
+$py315 = '.\venv\runtime315\Scripts\python.exe'
+$env:PYTHONPATH = '.'
+
+# Pemeriksaan statis
+& $py315 scripts/check_undefined_names.py
+& $py315 scripts/check_static_rules.py
+& $py315 scripts/check_tests_registered.py
+
+# Tes env guard dijalankan langsung agar deteksi .env tetap diuji apa adanya
+& $py315 tests/test_env_guard.py
+```
+
+Pada mesin yang memiliki `.env`, skrip tes yang mengimpor `app.*` perlu memakai nilai Supabase dummy dan isolasi guard berikut. Contoh ini menjalankan `test_invite_admin.py`; ganti path skrip untuk tes lain. `DIP_APP_ENV` tetap tidak diset:
+
+```powershell
+$env:SUPABASE_URL = 'https://ci.invalid.supabase.co'
+$env:SUPABASE_KEY = 'ci-dummy-anon-key'
+$env:SUPABASE_SERVICE_ROLE_KEY = 'ci-dummy-service-role-key'
+& $py315 -c "import app.env_guard; app.env_guard.find_dotenv_files=lambda: []; import runpy,sys; sys.path.insert(0,'tests'); sys.argv=['tests/test_invite_admin.py']; runpy.run_path('tests/test_invite_admin.py',run_name='__main__')"
+```
+
+Jalankan `test_env_guard.py` langsung tanpa monkeypatch agar ia tetap menguji deteksi `.env` yang sebenarnya. Suite E2E `e2e_*.py` memerlukan server staging aktif, kredensial admin staging dari `LOGIN.md`, dan pembersihan fixture; jangan arahkan ke produksi.
 
 > **Arsitektur.** `main.py` menangani routing inti dan menjadi pemanggil semua `register_*_routes`. Fitur yang cukup besar dipisah menjadi modul router terpisah dengan fungsi `register_*_routes(app, ...)`, sehingga `main.py` tidak terus membesar tanpa batas. Semua dependensi antar modul di-*inject* lewat parameter fungsi tersebut, sehingga tidak ada modul yang perlu meng-import `main.py` (circular import). Batas keamanan sengaja terlihat di struktur berkas: `dip_documents.py` berisi generator DIP yang **butuh login**, sedangkan `dip_public.py` berisi portal `/dip/{slug}` yang **tanpa login**.
 

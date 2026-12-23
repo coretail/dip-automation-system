@@ -323,7 +323,7 @@ def _test_notes_users_fail_soft():
 # Template tests
 # ---------------------------------------------------------------------------
 
-def _make_req():
+def _make_req(status=None):
     """Fake request minimal untuk render admin_users.html (extends base.html).
 
     base.html/_sidebar.html butuh request.url.path; _sidebar juga memakai
@@ -333,7 +333,7 @@ def _make_req():
 
     class _QP:
         def get(self, k, default=None):
-            return None
+            return status if k == "status" else default
 
     class _URL:
         path = "/admin/users"
@@ -387,13 +387,20 @@ def _test_template_pending_rendering():
         "last_seen_at": "2026-01-01",
         "last_activity_at": "2026-01-01",
     }
+    cancelling_user = {
+        **pending_user,
+        "id": "c1",
+        "full_name": "user-cancelling",
+        "status": "cancelling",
+        "invited_email": "uncertain@example.test",
+    }
     admin_user = {"id": "admin-1", "role": "admin", "full_name": "admin"}
 
     html = tpl.render(
         request=_make_req(),
         user=admin_user,
         current_user=admin_user,
-        users=[pending_user, active_user],
+        users=[pending_user, active_user, cancelling_user],
         online_count=1,
         idle_count=0,
         offline_count=0,
@@ -415,6 +422,21 @@ def _test_template_pending_rendering():
     check("template: form cancel hanya untuk user pending (1x)",
           html.count("/admin/users/cancel-invite") == 1,
           f"count={html.count('/admin/users/cancel-invite')}")
+    check("template: status cancelling tampil terpisah", "Cancelling" in html)
+    check("template: cancelling tidak menampilkan kirim ulang atau cancel",
+          html.count("/admin/users/resend-invite") == 1
+          and html.count("/admin/users/cancel-invite") == 1)
+    check("template: cancelling menyediakan rekonsiliasi tanpa menghapus Auth ulang",
+          html.count("/admin/users/reconcile-cancel") == 1
+          and "tidak mengulang penghapusan Auth" in html)
+    recovered_html = tpl.render(
+        request=_make_req("cancel_claim_recovered"),
+        user=admin_user, current_user=admin_user, users=[pending_user],
+        online_count=1, idle_count=0, offline_count=0, status_col_present=True,
+    )
+    check("template: klaim terverifikasi belum-start memberi pesan recovery yang akurat",
+          "Penghapusan Auth belum dimulai" in recovered_html
+          and "undangan kembali pending" in recovered_html)
     check("template: aksi reset password hanya untuk user active (1 onclick usage)",
           html.count("onclick='openResetModal(") == 1,
           f"count={html.count('onclick=' + chr(39) + 'openResetModal(')} (tanpa def)")

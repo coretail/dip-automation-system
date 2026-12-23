@@ -100,6 +100,10 @@ class _FakeQuery:
         self.filters.append(("neq", col, val))
         return self
 
+    def is_(self, col, val):
+        self.filters.append(("is", col, val))
+        return self
+
     def order(self, *args, **kwargs):
         return self
 

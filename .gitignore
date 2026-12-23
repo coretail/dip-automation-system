@@ -218,6 +218,10 @@ scripts_tmp_list_projects.py
 !/tests/test_lazy_imports_pdf.py
 !/tests/test_lazy_import_warmup.py
 !/tests/test_request_timing_filter.py
+!/tests/test_offload.py
+!/tests/test_concurrency_guards.py
+!/tests/e2e_pr148_staging.py
+!/tests/e2e_pr148_p2_staging.py
 !/tests/test_python_upgrade_prep.py
 
 # Local documentation and notes

@@ -10,7 +10,10 @@ if _os.getenv("DIP_APP_ENV", "").strip().lower() == "staging":
     _preflight_startup(_os.environ, caller="startup")
 
 from fastapi import FastAPI, Request, Form, HTTPException, Response, File, UploadFile, status, Depends
+from app.offload import offload_blocking
+from app.profile_status import is_not_activated
 import logging as _logging
+import threading as _threading
 
 _logger = _logging.getLogger("dip.session")
 _session_expired_last: dict[tuple[str, str], int] = {}
@@ -289,10 +292,55 @@ def _add_years(d: date, years: int) -> date:
 # Invalidasi tidak perlu: badge boleh basi 60 detik (data ED jarang berubah).
 _ED_BADGE_CACHE: dict = {"count": 0, "ts": 0.0}
 _ED_BADGE_CACHE_TTL = 60.0
+# Single-flight (P3-1): saat cache kosong/kedaluwarsa, request bersamaan hanya
+# menjalankan SATU siklus refresh; sisanya menunggu lalu memakai hasilnya.
+# Lock hanya melingkupi refresh badge ini (bukan request lain), dan dipegang di
+# thread pekerja (fungsi di-offload), bukan di event loop.
+# _ED_BADGE_FLIGHT["done"] naik tiap siklus refresh selesai; "result" menyimpan
+# hasilnya (termasuk 0 saat gagal) agar pengikut tidak mengulang query yang baru
+# saja gagal.
+_ED_BADGE_LOCK = _threading.Lock()
+_ED_BADGE_FLIGHT: dict = {"done": 0, "result": 0}
 
 
-async def get_ed_notification_count() -> int:
-    """Helper to fetch ED notification count untuk template context (badge).
+def _ed_badge_cache_fresh(now_mono: float) -> bool:
+    return bool(_ED_BADGE_CACHE["ts"]) and (now_mono - _ED_BADGE_CACHE["ts"]) < _ED_BADGE_CACHE_TTL
+
+
+@offload_blocking
+def get_ed_notification_count() -> int:
+    """Badge ED dengan cache TTL 60 detik dan single-flight (lihat _ED_BADGE_LOCK).
+
+    Cache segar -> langsung dikembalikan tanpa lock. Cache kosong/kedaluwarsa ->
+    satu pemanggil menjadi leader dan me-refresh; pemanggil lain yang tiba saat
+    itu menunggu leader lalu memakai hasilnya (sukses maupun gagal), sehingga
+    tidak terjadi cache stampede ke database.
+    """
+    import time
+
+    if _ed_badge_cache_fresh(time.monotonic()):
+        return _ED_BADGE_CACHE["count"]
+
+    seen = _ED_BADGE_FLIGHT["done"]
+    with _ED_BADGE_LOCK:
+        # Ada siklus refresh yang selesai selama kita menunggu lock: pakai
+        # hasilnya (cache segar, atau 0 bila siklus itu gagal) tanpa query ulang.
+        if _ED_BADGE_FLIGHT["done"] != seen:
+            return _ED_BADGE_FLIGHT["result"]
+        if _ed_badge_cache_fresh(time.monotonic()):
+            return _ED_BADGE_CACHE["count"]
+        try:
+            result = _refresh_ed_badge_count()
+        finally:
+            _ED_BADGE_FLIGHT["done"] += 1
+        _ED_BADGE_FLIGHT["result"] = result
+        return result
+
+
+def _refresh_ed_badge_count() -> int:
+    """Hitung ulang badge ED dari database dan isi cache bila sukses.
+
+    Helper to fetch ED notification count untuk template context (badge).
 
     Performa: filter berat dikembalikan ke SQL (bukan fetch semua lalu filter
     di Python), tetap pakai paginate_all + fungsi murni critical_ed_items.
@@ -310,7 +358,6 @@ async def get_ed_notification_count() -> int:
     badge memfilter .in_("status_na",["akan_expired","expired"]) yang bisa
     kurang hitung saat status_na manual berbeda dari hasil compute_status_na.
     """
-    import time
     from datetime import datetime as _dt, timedelta
     from app.pagination import paginate_all
     from app.ed_notifications import (
@@ -318,11 +365,8 @@ async def get_ed_notification_count() -> int:
         build_ed_batch_query, build_ed_product_query,
     )
 
-    # Cache: return cached count jika masih dalam TTL
+    import time
     now_mono = time.monotonic()
-    if _ED_BADGE_CACHE["ts"] and (now_mono - _ED_BADGE_CACHE["ts"]) < _ED_BADGE_CACHE_TTL:
-        return _ED_BADGE_CACHE["count"]
-
     today = _dt.now(WIB).date()
     cutoff = (today + timedelta(days=180)).isoformat()
     try:
@@ -803,7 +847,8 @@ async def health_check():
     return {"status": "i know i'm strong, but ya Allah tolong"}
 
 # ================= FUNCTION Login (REPLACEMENT) =================
-async def get_current_user(request: Request):
+@offload_blocking
+def get_current_user(request: Request):
     # 1. Ambil cookie token dari browser
     token_cookie = request.cookies.get("access_token")
     if not token_cookie:
@@ -1378,7 +1423,7 @@ async def login_submit(
             if not _prof_check.data:
                 print(f"🚫 [LOGIN DENIED] user={user_data.id} reason=profile_missing")
                 return RedirectResponse(url="/login?error=profile_missing", status_code=303)
-            if _prof_check.data[0].get("status") == "pending":
+            if is_not_activated(_prof_check.data[0].get("status")):
                 return RedirectResponse(url="/login?error=account_pending", status_code=303)
         except Exception as e:
             # Migration 015 may not yet be present in an older environment. Retry
@@ -1643,7 +1688,8 @@ def _ensure_default_variant(rm_id: str, produsen: str | None = None) -> str:
 
 
 @app.post("/brands/quick-add")
-async def quick_add_brand(
+@offload_blocking
+def quick_add_brand(
     brand_name: str = Form(...),
     producer_name: str = Form(...),
     current_user: dict = Depends(get_current_user)

@@ -6,6 +6,8 @@ from zoneinfo import ZoneInfo
 
 from fastapi import Depends, HTTPException, Request
 from fastapi.responses import JSONResponse
+from app.offload import offload_blocking
+from app.profile_status import is_not_activated
 
 WIB = ZoneInfo("Asia/Jakarta")
 
@@ -38,7 +40,8 @@ def register_presence_routes(
         return JSONResponse({"ok": ok, "online": online, "active": active})
 
     @app.get("/api/admin/users/presence")
-    async def admin_users_presence(current_user: dict = Depends(get_current_user)):
+    @offload_blocking
+    def admin_users_presence(current_user: dict = Depends(get_current_user)):
         if current_user.get("role") != "admin":
             raise HTTPException(status_code=403, detail="Akses ditolak! Khusus Super Admin.")
         # Query presence: exclude user pending (status='pending').
@@ -64,7 +67,7 @@ def register_presence_routes(
             if u.get("is_protected") and u.get("id") != current_user["id"]:
                 continue
             # Exclude user pending dari presence (status kolom hanya ada bila migrasi 015 sudah jalan).
-            if status_col_present and u.get("status") == "pending":
+            if status_col_present and is_not_activated(u.get("status")):
                 continue
             presence = compute_user_presence(u)
             items.append({
@@ -90,7 +93,8 @@ def register_presence_routes(
         })
 
     @app.get("/api/ed-notifications")
-    async def get_ed_notifications(current_user: dict = Depends(get_current_user)):
+    @offload_blocking
+    def get_ed_notifications(current_user: dict = Depends(get_current_user)):
         from datetime import datetime as _dt, timedelta
         from app.pagination import paginate_all
         from app.ed_notifications import (

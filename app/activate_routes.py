@@ -8,6 +8,7 @@ from fastapi import Form, Query, Request
 from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse
 
 from app.profile_validation import validate_display_name
+from app.offload import offload_blocking
 
 WIB = ZoneInfo("Asia/Jakarta")
 MIN_PASSWORD_LENGTH = 6
@@ -161,7 +162,8 @@ def register_activate_routes(
 
     @app.post("/activate", response_class=HTMLResponse)
     @limiter.limit(ACTIVATE_POST_LIMIT)
-    async def activate_submit(
+    @offload_blocking
+    def activate_submit(
         request: Request,
         token_hash: str = Form(""),
         link_type: str = Form("", alias="type"),
@@ -279,6 +281,11 @@ def register_activate_routes(
         username = profile.get("full_name") or f"User {uid}"
 
         # (d) Klaim atomik pending -> active. invited_at TIDAK pernah diubah/NULL.
+        # Klaim ini saling eksklusif dengan klaim pembatalan undangan
+        # (admin_cancel_invite: pending -> cancelling, migrasi 018): UPDATE
+        # bersyarat ``status = 'pending'`` hanya bisa dimenangkan salah satu.
+        # Bila pembatalan menang, klaim ini mengenai 0 baris dan aktivasi
+        # berhenti SEBELUM password disetel lewat Supabase Auth.
         update_payload = {
             "status": "active",
             "updated_at": datetime.now(WIB).isoformat(),

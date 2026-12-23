@@ -596,13 +596,16 @@ Folder `migration/` berisi skrip untuk memindahkan data historis dari spreadshee
 | 014 | `014_add_raw_material_journal_link.sql` | Kolom `journal_link` (nullable `text` + CHECK: URL http(s), maks 2048 karakter) di `raw_materials` | Link jurnal/literatur keselamatan bahan baku tidak bisa disimpan lewat form Tambah/Edit Bahan Baku |
 | 015 | `015_add_profile_invite_status.sql` | Kolom `status`, `invited_at`, `invited_by`, `invited_email` di `profiles` + sequence & RPC `next_invite_username()` | Alur undangan user baru (pending/active & username otomatis) tidak tersedia |
 | 016 | `016_add_analisa_produk_jadi_file_url.sql` | Kolom `analisa_produk_jadi_file_url` (nullable `text`) di `products` | Slot upload PDF "5. Analisa Produk Jadi" PT Erfi tidak bisa disimpan atau dihapus |
+| 017 | `017_atomic_raw_material_variant_ops.sql` | RPC atomik hapus/set-default varian bahan baku dengan lock baris induk | Hapus/set-default varian bersamaan dapat menghapus varian terakhir atau merusak default |
+| 018 | `018_profile_status_cancelling.sql` | Tambah `cancelling` pada CHECK `profiles.status` | Klaim pembatalan undangan gagal sebelum operasi Auth |
+| 019 | `019_profile_cancel_claim_ownership.sql` | UUID pemilik klaim, constraint konsistensi, dan index email unik untuk pending/cancelling | Klaim pembatalan ganda dapat diambil alih atau undangan email ganda dibuat |
 
-> Angka `009` sengaja tidak dipakai (dicadangkan migrasi lain). Nomor migrasi berikutnya adalah **017**.
+> Angka `009` sengaja tidak dipakai (dicadangkan migrasi lain). Nomor migrasi berikutnya adalah **020**.
 
 > ⚠️ Skema produksi **tidak dikelola otomatis** — jalankan file SQL ini manual melalui Supabase SQL Editor.
 
-#### Status eksekusi (per 2026-11-09; diperbarui 2026-12-03)
-007 dan 013 dikonfirmasi dijalankan oleh pemilik repo (013 di staging dan produksi); 001-004, 006, 008, 010, 011, 012 "belum diverifikasi: jalankan query pengecekan di bawah"; 005 adalah perubahan data (bukan skema), tidak dapat dibuktikan lewat skema. 014 (`journal_link`) disiapkan lewat PR `feat/rm-journal-link-field`: wajib dijalankan manual staging → produksi **sebelum** merge PR tersebut. 016 (`analisa_produk_jadi_file_url`) diverifikasi dijalankan di staging (`odtfppboyjlbatajncgj`) dan produksi (`dytuprmoorvrugutozwv`) pada 2026-12-03 via Supabase Management API (kolom `text`, nullable, tanpa default).
+#### Status eksekusi (diperbarui 2026-12-22)
+007 dan 013 dikonfirmasi dijalankan. 017, 018, dan 019 berhasil diterapkan dan diverifikasi di staging pada 2026-12-22 untuk PR #148; produksi belum diubah dan memerlukan persetujuan terpisah. Catatan historis 001–016 tetap berlaku seperti dicatat pada 2026-12-03.
 
 #### Cek status migrasi
 Jalankan di staging dan produksi, hasil true/false per migrasi:
@@ -622,6 +625,9 @@ union all select '013', exists(select 1 from pg_proc p join pg_namespace n on n.
 union all select '014', exists(select 1 from information_schema.columns where table_schema='public' and table_name='raw_materials' and column_name='journal_link')
 union all select '015', (select count(*)=4 from information_schema.columns where table_schema='public' and table_name='profiles' and column_name in ('status','invited_at','invited_by','invited_email'))
 union all select '016', exists(select 1 from information_schema.columns where table_schema='public' and table_name='products' and column_name='analisa_produk_jadi_file_url')
+union all select '017', (select count(*)=2 from pg_proc p join pg_namespace n on n.oid=p.pronamespace where n.nspname='public' and p.proname in ('delete_raw_material_variant','set_default_raw_material_variant'))
+union all select '018', position('cancelling' in (select pg_get_constraintdef(oid) from pg_constraint where conrelid='public.profiles'::regclass and conname='profiles_status_check')) > 0
+union all select '019', (select count(*)=2 from information_schema.columns where table_schema='public' and table_name='profiles' and column_name in ('cancel_claim_id','cancel_claimed_at'))
 order by 1;
 ```
 

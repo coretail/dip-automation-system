@@ -8,6 +8,7 @@ from fastapi import Depends, HTTPException, Request
 from fastapi.responses import HTMLResponse, RedirectResponse
 
 from app.flash_cookie import get_flash_cookie
+from app.offload import offload_blocking
 
 WIB = ZoneInfo("Asia/Jakarta")
 
@@ -55,7 +56,8 @@ def register_dashboard_routes(
         )
 
     @app.post("/admin/products/{product_id}/restore")
-    async def restore_product(request: Request, product_id: str,
+    @offload_blocking
+    def restore_product(request: Request, product_id: str,
                               current_user: dict = Depends(get_current_user)):
         if current_user.get("role") != "admin":
             raise HTTPException(status_code=403, detail="Akses ditolak")

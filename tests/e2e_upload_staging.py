@@ -39,6 +39,8 @@ from pathlib import Path
 from urllib.parse import urlparse
 
 ROOT = Path(__file__).resolve().parents[1]
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
 ENV_FILE = ROOT / ".env.staging"
 
 DOC_TYPE = "nib"
@@ -81,12 +83,25 @@ def make_pdf(marker: str) -> bytes:
     return bytes(out)
 
 
-def load_staging_env() -> dict:
-    from dotenv import dotenv_values
+def load_staging_env(base_url: str) -> dict:
+    """Validate the CLI process before object_store lazily imports app.config."""
+    from app.staging_preflight import (
+        REQUIRED_KEYS, check_shell_clean, parse_dotenv_file,
+        validate_effective_env, validate_staging_file,
+    )
 
     if not ENV_FILE.exists():
         sys.exit(f"[ABORT] {ENV_FILE.name} tidak ditemukan.")
-    return {k: (v or "").strip() for k, v in dotenv_values(str(ENV_FILE)).items()}
+    try:
+        check_shell_clean(os.environ, caller="upload-shell")
+        cfg = parse_dotenv_file(ENV_FILE)
+        validate_staging_file(cfg, caller="upload-file")
+        guard(cfg, base_url)
+        os.environ.update({key: cfg[key] for key in REQUIRED_KEYS})
+        validate_effective_env(os.environ, caller="upload-effective")
+    except RuntimeError as exc:
+        sys.exit(f"[ABORT] {exc}")
+    return cfg
 
 
 def guard(cfg: dict, base_url: str) -> None:
@@ -121,7 +136,7 @@ def r2_client(cfg: dict):
     )
 
 
-def run_ui(base_url: str, email: str, password: str, pdf_path: Path, headed: bool) -> None:
+def run_ui(base_url: str, email: str, password: str, pdf_path: Path, headed: bool, mark_attempted) -> None:
     from playwright.sync_api import TimeoutError as PWTimeout
     from playwright.sync_api import sync_playwright
 
@@ -154,6 +169,7 @@ def run_ui(base_url: str, email: str, password: str, pdf_path: Path, headed: boo
                 return
             btn.click()
             page.set_input_files("#modal-file-input", str(pdf_path))
+            mark_attempted()
             page.click("#modal-submit-btn")
             page.wait_for_url("**/admin/company-documents")
             flash = page.get_by_text("berhasil diperbarui")
@@ -166,6 +182,122 @@ def run_ui(base_url: str, email: str, password: str, pdf_path: Path, headed: boo
                        "muncul 'Gagal upload'" if err.count() else "flash tidak muncul")
         finally:
             browser.close()
+
+
+def restore_nib_if_owned(
+    *, upload_attempted: bool, expected_row: dict, uploaded: bytes,
+    prior: dict[str, bytes], read_row, read_objects, restore_object,
+) -> tuple[str, list[str]]:
+    """Restore only bytes still owned by this attempted fixture upload.
+
+    Each object snapshot is (bytes, etag). Providers are read before mutation,
+    then reread immediately before a conditional restore. The DB URL is never
+    rewritten; its identity/value must still match the pre-test row.
+    """
+    def row_matches():
+        row = read_row()
+        return bool(row) and all(row.get(key) == expected_row.get(key)
+                                 for key in ("id", "perusahaan", "file_url"))
+
+    if not upload_attempted:
+        try:
+            snapshots = read_objects()
+        except Exception:  # noqa: BLE001
+            return "not_started_unverified", []
+        if all(snapshots[p][0] == prior[p] for p in prior) and row_matches():
+            return "not_started_unchanged", []
+        return "not_started_changed_state", []
+
+    if not row_matches():
+        return "database_changed", []
+    try:
+        snapshots = read_objects()
+    except Exception:  # noqa: BLE001
+        return "ambiguous_read", []
+    for provider, (body, etag) in snapshots.items():
+        if body not in (prior[provider], uploaded):
+            return f"foreign_object_{provider}", []
+        if body == uploaded and not etag:
+            return f"missing_etag_{provider}", []
+
+    restored = []
+    for provider, (body, etag) in snapshots.items():
+        if body == prior[provider]:
+            continue
+        if not row_matches():
+            return "database_changed_during_restore", restored
+        try:
+            current_body, current_etag = read_objects()[provider]
+            if current_body != uploaded or current_etag != etag:
+                return f"object_changed_during_restore_{provider}", restored
+            if not restore_object(provider, prior[provider], etag):
+                return f"conditional_restore_rejected_{provider}", restored
+            restored.append(provider)
+        except Exception:  # noqa: BLE001
+            return f"conditional_restore_failed_{provider}", restored
+
+    if not row_matches():
+        return "database_changed_after_restore", restored
+    try:
+        final = read_objects()
+    except Exception:  # noqa: BLE001
+        return "ambiguous_final_read", restored
+    if any(final[p][0] != prior[p] for p in prior):
+        return "final_bytes_mismatch", restored
+    return "restored", restored
+
+
+def _supabase_object_snapshot(db) -> tuple[bytes, str | None]:
+    bucket = db.storage.from_(BUCKET_LOGICAL)
+    response = bucket._request("GET", ["object", BUCKET_LOGICAL, *KEY.split("/")])
+    return response.content, response.headers.get("etag")
+
+
+def _r2_object_snapshot(cfg: dict) -> tuple[bytes, str | None]:
+    result = r2_client(cfg).get_object(
+        Bucket=f"{BUCKET_LOGICAL}{cfg['R2_BUCKET_SUFFIX']}", Key=KEY
+    )
+    return result["Body"].read(), result.get("ETag")
+
+
+def _conditional_restore_object(provider: str, db, cfg: dict, data: bytes, etag: str) -> bool:
+    """Restore with the ETag observed on the exact uploaded test object."""
+    if provider == "supabase":
+        db.storage.from_(BUCKET_LOGICAL).update(KEY, data, {
+            "content-type": "application/pdf",
+            "upsert": True,
+            "headers": {"If-Match": etag},
+        })
+        return True
+    if provider == "r2":
+        r2_client(cfg).put_object(
+            Bucket=f"{BUCKET_LOGICAL}{cfg['R2_BUCKET_SUFFIX']}", Key=KEY,
+            Body=data, ContentType="application/pdf", IfMatch=etag,
+        )
+        return True
+    raise ValueError("unknown NIB storage provider")
+
+
+def validate_nib_backend_url(file_url: str, canonical_url: str) -> tuple[bool, str]:
+    """Refuse the fixed-key fixture unless the DB points at the active backend."""
+    if not file_url:
+        return False, "URL NIB DB kosong; upload fixture dibatalkan sebelum perubahan."
+    if not canonical_url:
+        return False, "URL kanonis backend aktif kosong; upload fixture dibatalkan sebelum perubahan."
+    if file_url != canonical_url:
+        return False, (
+            "URL NIB DB tidak cocok dengan URL kanonis backend aktif; "
+            "upload dibatalkan sebelum perubahan DB atau storage."
+        )
+    return True, "URL NIB cocok dengan backend aktif."
+
+
+def preflight_nib_backend_url(file_url: str, db) -> tuple[bool, str]:
+    """Build the canonical URL with the application storage helper, read-only."""
+    from app import object_store
+
+    canonical_url = object_store.public_url(BUCKET_LOGICAL, KEY, client=db)
+    return validate_nib_backend_url(file_url, canonical_url)
 
 
 def check_r2(cfg: dict, expected: bytes) -> None:
@@ -184,25 +316,26 @@ def check_r2(cfg: dict, expected: bytes) -> None:
 def check_log(log_path: Path, start_offset: int) -> None:
     deadline = time.time() + 10
     text = ""
+    ok_lines = []
     while time.time() < deadline:
         with open(log_path, "rb") as f:
             f.seek(start_offset)
             text = f.read().decode("utf-8", errors="replace")
-        if "storage_r2_ok" in text:
+        ok_lines = [l for l in text.splitlines() if "storage_r2_ok" in l and KEY in l]
+        if ok_lines:
             break
         time.sleep(1)
-    ok_lines = [l for l in text.splitlines() if "storage_r2_ok" in l and KEY in l]
     record("log staging: storage_r2_ok untuk key ini", len(ok_lines) >= 1,
            ok_lines[0].strip() if ok_lines else "baris tidak ditemukan")
-    repair = [l for l in text.splitlines() if "storage_repair" in l]
-    record("log staging: tidak ada storage_repair baru", not repair,
+    repair = [l for l in text.splitlines() if "storage_repair" in l and KEY in l]
+    record("log staging: tidak ada storage_repair untuk key ini", bool(ok_lines) and not repair,
            repair[0].strip() if repair else "")
 
 
 def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--base-url", default=os.getenv("STAGING_BASE_URL", "http://127.0.0.1:8017"))
-    ap.add_argument("--log", help="path file log output staging (opsional tapi disarankan)")
+    ap.add_argument("--log", help="stdout log dari guarded scripts/run_staging_8017.py")
     ap.add_argument("--headed", action="store_true", help="tampilkan browser")
     args = ap.parse_args()
 
@@ -211,8 +344,33 @@ def main() -> int:
     if not (email and password):
         sys.exit("[ABORT] set STAGING_ADMIN_EMAIL dan STAGING_ADMIN_PASSWORD (akun admin STAGING).")
 
-    cfg = load_staging_env()
-    guard(cfg, args.base_url)
+    cfg = load_staging_env(args.base_url)
+
+    log_path = Path(args.log) if args.log else None
+    if not log_path:
+        sys.exit("[ABORT] --log wajib agar capture storage dapat diverifikasi; E2E belum dimulai.")
+    if not log_path.is_file():
+        sys.exit("[ABORT] staging log tidak ditemukan; E2E belum dimulai.")
+    initial_log = log_path.read_text(encoding="utf-8", errors="replace")
+    if "STAGING PREFLIGHT PASS" not in initial_log:
+        sys.exit("[ABORT] staging log tidak berisi marker preflight launcher; E2E belum dimulai.")
+
+    # Preserve the existing NIB in both providers and its DB row. This script
+    # intentionally uses the legacy fixed key, so every exit path restores it.
+    from supabase import create_client
+    db = create_client(cfg["SUPABASE_URL"], cfg["SUPABASE_SERVICE_ROLE_KEY"])
+    row_resp = db.table("nib_documents").select("id,perusahaan,file_url").eq("perusahaan", COMPANY).limit(1).execute()
+    prior_row = (row_resp.data or [None])[0]
+    if prior_row is None or not prior_row.get("file_url"):
+        sys.exit("[ABORT] NIB staging PT Erfi harus sudah ada agar fixture dapat dipulihkan.")
+    url_matches, url_detail = preflight_nib_backend_url(prior_row.get("file_url"), db)
+    if not url_matches:
+        sys.exit(f"[ABORT] preflight URL NIB: {url_detail}")
+    print(f"[PASS] preflight URL NIB: {url_detail}")
+    prior_supabase, prior_supabase_etag = _supabase_object_snapshot(db)
+    prior_r2, prior_r2_etag = _r2_object_snapshot(cfg)
+    if not prior_supabase_etag or not prior_r2_etag:
+        sys.exit("[ABORT] ETag backup NIB tidak tersedia; conditional restore tidak dapat dijamin.")
 
     import httpx
 
@@ -228,21 +386,47 @@ def main() -> int:
     pdf_path = ROOT / "_e2e_upload_tmp.pdf"
     pdf_path.write_bytes(pdf)
 
-    log_path = Path(args.log) if args.log else None
     start_offset = log_path.stat().st_size if log_path and log_path.exists() else 0
-    if log_path and not log_path.exists():
-        print(f"[WARN] file log {log_path} belum ada; cek log dilewati.")
-        log_path = None
-
+    attempted = {"value": False}
     try:
-        run_ui(args.base_url, email, password, pdf_path, args.headed)
-        check_r2(cfg, pdf)
-        if log_path:
-            check_log(log_path, start_offset)
+        try:
+            run_ui(args.base_url, email, password, pdf_path, args.headed,
+                   lambda: attempted.__setitem__("value", True))
+        except Exception as exc:  # noqa: BLE001
+            record("UI upload NIB staging selesai tanpa exception", False, type(exc).__name__)
+        upload_attempted = attempted["value"]
+        if upload_attempted:
+            check_r2(cfg, pdf)
         else:
+            record("UI upload NIB staging dimulai", False, "upload submit belum dimulai")
+        if log_path and upload_attempted:
+            check_log(log_path, start_offset)
+        elif not log_path:
             print("[SKIP] cek log (tanpa --log)")
     finally:
         pdf_path.unlink(missing_ok=True)
+        result, restored = restore_nib_if_owned(
+            upload_attempted=upload_attempted,
+            expected_row=prior_row,
+            uploaded=pdf,
+            prior={"supabase": prior_supabase, "r2": prior_r2},
+            read_row=lambda: (db.table("nib_documents").select("id,perusahaan,file_url")
+                              .eq("id", prior_row["id"]).limit(1).execute().data or [None])[0],
+            read_objects=lambda: {
+                "supabase": _supabase_object_snapshot(db),
+                "r2": _r2_object_snapshot(cfg),
+            },
+            restore_object=lambda provider, data, etag: _conditional_restore_object(
+                provider, db, cfg, data, etag
+            ),
+        )
+        record("NIB backup restore state", result == "restored" if upload_attempted else result == "not_started_unchanged",
+               f"state={result}; providers={','.join(restored) or 'none'}")
+        final_row = (db.table("nib_documents").select("id,perusahaan,file_url")
+                     .eq("id", prior_row["id"]).limit(1).execute().data or [None])[0]
+        record("NIB database identity and URL retained",
+               bool(final_row) and all(final_row.get(k) == prior_row.get(k)
+                                       for k in ("id", "perusahaan", "file_url")))
 
     failed = [n for n, ok, _ in RESULTS if not ok]
     print(f"\n{len(RESULTS) - len(failed)}/{len(RESULTS)} PASS")

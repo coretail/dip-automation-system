@@ -1753,7 +1753,7 @@ def section_write_honesty() -> None:
 
     # --- H3.1b: validasi total jalan SEBELUM update baris produk -------------
     val_idx = find_line(prod_lines, "_validate_formula_total(formula_rows_pct)")
-    upd_idx = find_line(prod_lines, 'supabase.table("products").update(update_payload)')
+    upd_idx = find_line(prod_lines, "product_files.conditional_file_update(")
     h31b_ok = val_idx >= 0 and upd_idx > val_idx
     check(
         "H3.1b validasi total formula dijalankan sebelum update baris produk",
@@ -1811,7 +1811,8 @@ def section_write_honesty() -> None:
     fail_region = nows("\n".join(prod_lines[fail_idx:fail_idx + 25])) if fail_idx >= 0 else ""
     prod_logs = [
         i for i, l in enumerate(prod_lines)
-        if 'log_activity(current_user, "update", "product"' in l
+        if ('log_activity(current_user, "update", "product"' in l
+            or 'audit_update(current_user, "update", "product"' in l)
     ]
     ok_log_idx = -1
     for i in prod_logs:

@@ -9,10 +9,26 @@ Batas: lihat LIMITS di app.staging_preflight (tanpa bukti key valid live).
 """
 import os
 import sys
+import logging
 
 HOST = "127.0.0.1"
 PORT = 8017
 DOTENV_PATH = ".env.staging"
+
+
+def configure_staging_logging(stream=None):
+    """Send application warnings (including object-store signals) to stdout.
+
+    Staging operators capture stdout as the canonical log stream. Uvicorn's
+    built-in logging config otherwise leaves propagated app loggers on its
+    separate stderr stream, so a stdout-only --log file could miss them.
+    """
+    logging.basicConfig(
+        level=logging.WARNING,
+        format="%(asctime)s %(levelname)s %(name)s %(message)s",
+        stream=stream or sys.stdout,
+        force=True,
+    )
 EXPORT_KEYS = (
     "DIP_APP_ENV",
     "SUPABASE_URL",
@@ -39,9 +55,10 @@ def main():
         if v != "":
             os.environ[k] = v
     validate_effective_env(os.environ, caller="launcher-effective")
-    print("STAGING PREFLIGHT PASS (ref tersanitasi, tanpa secret)")
+    print("STAGING PREFLIGHT PASS (ref tersanitasi, tanpa secret)", flush=True)
+    configure_staging_logging()
     import uvicorn
-    uvicorn.run("app.main:app", host=HOST, port=PORT, reload=False)
+    uvicorn.run("app.main:app", host=HOST, port=PORT, reload=False, log_config=None)
 
 
 if __name__ == "__main__":

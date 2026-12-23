@@ -9,6 +9,7 @@ from app.database import supabase
 from app.flash_cookie import clean_visible_text, delete_flash_cookie, get_flash_cookie, set_flash_cookie
 from app.security import assert_same_tenant
 from app.pagination import paginate_all, paginate_all_capped
+from app.offload import offload_blocking
 WIB = ZoneInfo("Asia/Jakarta")
 
 # Label field item PO untuk activity log (dipakai _build_diff_changes),
@@ -938,7 +939,8 @@ def register_po_routes(app, get_current_user, log_activity, templates,
         return templates.TemplateResponse(request=request, name="po_analytics.html", context=ctx)
 
     @app.get("/api/po/search")
-    async def api_po_search(q: str = "", current_user: dict = Depends(get_current_user)):
+    @offload_blocking
+    def api_po_search(q: str = "", current_user: dict = Depends(get_current_user)):
         qn = _sanitize_ilike(q)
         rows = []
         q2 = supabase.table("purchase_orders").select("id, no_po, tanggal_po").order("tanggal_po", desc=True).limit(20)
@@ -951,7 +953,8 @@ def register_po_routes(app, get_current_user, log_activity, templates,
         return JSONResponse({"items": rows})
 
     @app.get("/api/po/products")
-    async def api_po_products(q: str = "", current_user: dict = Depends(get_current_user)):
+    @offload_blocking
+    def api_po_products(q: str = "", current_user: dict = Depends(get_current_user)):
         qn = _sanitize_ilike(q)
         rows = []
         q3 = supabase.table("products").select("id, nama_produk, no_na_produk, perusahaan").eq("is_deleted", False)
@@ -982,7 +985,8 @@ def register_po_routes(app, get_current_user, log_activity, templates,
         return JSONResponse({"items": rows})
 
     @app.get("/api/po/batches")
-    async def api_po_batches(product_id: str = "", current_user: dict = Depends(get_current_user)):
+    @offload_blocking
+    def api_po_batches(product_id: str = "", current_user: dict = Depends(get_current_user)):
         pid = (product_id or "").strip()
         if not pid:
             return JSONResponse({"items": []})
@@ -1007,7 +1011,8 @@ def register_po_routes(app, get_current_user, log_activity, templates,
         return JSONResponse({"items": rows})
 
     @app.post("/purchase-orders")
-    async def po_create(request: Request, no_po: str = Form(...), tanggal_po: str = Form(None), qty_pcs: str = Form(None), current_user: dict = Depends(get_current_user)):
+    @offload_blocking
+    def po_create(request: Request, no_po: str = Form(...), tanggal_po: str = Form(None), qty_pcs: str = Form(None), current_user: dict = Depends(get_current_user)):
         no_po_clean = _clean_text(no_po, 200)
         if not no_po_clean:
             return _redirect_po(None, err="No. PO wajib diisi.")
@@ -1037,7 +1042,8 @@ def register_po_routes(app, get_current_user, log_activity, templates,
         return _redirect_po(new_id, ok=f"PO {no_po_clean} dibuat.")
 
     @app.post("/product-batches")
-    async def product_batch_create(request: Request, product_id: str = Form(...), no_batch: str = Form(...), tanggal_produksi: str = Form(None), tanggal_ed: str = Form(None), po_id: str = Form(None), current_user: dict = Depends(get_current_user)):
+    @offload_blocking
+    def product_batch_create(request: Request, product_id: str = Form(...), no_batch: str = Form(...), tanggal_produksi: str = Form(None), tanggal_ed: str = Form(None), po_id: str = Form(None), current_user: dict = Depends(get_current_user)):
         pid = (product_id or "").strip()
         nb = _clean_text(no_batch, 200)
         back = (po_id or "").strip() or None
@@ -1109,7 +1115,8 @@ def register_po_routes(app, get_current_user, log_activity, templates,
         return _redirect_po(back, ok=f"Batch {nb} dibuat.")
 
     @app.post("/purchase-orders/{po_id}/items")
-    async def po_item_create(request: Request, po_id: str, product_id: str = Form(...), product_batch_id: str = Form(...), tanggal_catatan_batch: str = Form(None), wip: str = Form(None), netto: str = Form(None), qty_kg: str = Form(None), keterangan: str = Form(None), qty_belum_sop: str = Form(None), qty_po_kg: str = Form(None), status_bpom: str = Form(None), catatan_produksi: str = Form(None), revisi_produksi: str = Form(None), temporary_reject: str = Form(None), current_user: dict = Depends(get_current_user)):
+    @offload_blocking
+    def po_item_create(request: Request, po_id: str, product_id: str = Form(...), product_batch_id: str = Form(...), tanggal_catatan_batch: str = Form(None), wip: str = Form(None), netto: str = Form(None), qty_kg: str = Form(None), keterangan: str = Form(None), qty_belum_sop: str = Form(None), qty_po_kg: str = Form(None), status_bpom: str = Form(None), catatan_produksi: str = Form(None), revisi_produksi: str = Form(None), temporary_reject: str = Form(None), current_user: dict = Depends(get_current_user)):
         pid = (product_id or "").strip()
         bid = (product_batch_id or "").strip()
         if not pid or not bid:
@@ -1198,7 +1205,8 @@ def register_po_routes(app, get_current_user, log_activity, templates,
         return _redirect_po(po_id, ok=f"Item #{saved_nxt} tersimpan.")
 
     @app.post("/purchase-orders/{po_id}/items/{item_id}/update")
-    async def po_item_update(request: Request, po_id: str, item_id: str, product_id: str = Form(...), product_batch_id: str = Form(...), tanggal_catatan_batch: str = Form(None), wip: str = Form(None), netto: str = Form(None), qty_kg: str = Form(None), keterangan: str = Form(None), qty_belum_sop: str = Form(None), qty_po_kg: str = Form(None), status_bpom: str = Form(None), catatan_produksi: str = Form(None), revisi_produksi: str = Form(None), temporary_reject: str = Form(None), current_user: dict = Depends(get_current_user)):
+    @offload_blocking
+    def po_item_update(request: Request, po_id: str, item_id: str, product_id: str = Form(...), product_batch_id: str = Form(...), tanggal_catatan_batch: str = Form(None), wip: str = Form(None), netto: str = Form(None), qty_kg: str = Form(None), keterangan: str = Form(None), qty_belum_sop: str = Form(None), qty_po_kg: str = Form(None), status_bpom: str = Form(None), catatan_produksi: str = Form(None), revisi_produksi: str = Form(None), temporary_reject: str = Form(None), current_user: dict = Depends(get_current_user)):
         pid = (product_id or "").strip()
         bid = (product_batch_id or "").strip()
         if not pid or not bid:
@@ -1304,7 +1312,8 @@ def register_po_routes(app, get_current_user, log_activity, templates,
         return _redirect_po(po_id, ok="Perubahan item tersimpan.")
 
     @app.post("/purchase-orders/{po_id}/items/{item_id}/delete")
-    async def po_item_delete(request: Request, po_id: str, item_id: str,
+    @offload_blocking
+    def po_item_delete(request: Request, po_id: str, item_id: str,
                              current_user: dict = Depends(get_current_user)):
         currow = None
         try:

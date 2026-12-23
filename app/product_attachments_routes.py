@@ -13,6 +13,7 @@ from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse
 
 from app import object_store
 from app.security import assert_same_tenant
+from app.offload import offload_blocking
 
 LAMPIRAN_CATEGORIES = (
     "Form ACC Sample",
@@ -126,7 +127,8 @@ def register_product_attachment_routes(app, *, get_current_user, log_activity, t
         }
 
     @app.get("/products/{product_id}/lampiran", response_class=HTMLResponse)
-    async def product_attachments_page(request: Request, product_id: str,
+    @offload_blocking
+    def product_attachments_page(request: Request, product_id: str,
                                         current_user: dict = Depends(get_current_user)):
         product, error = _load_active_product(product_id)
         if error:
@@ -208,7 +210,8 @@ def register_product_attachment_routes(app, *, get_current_user, log_activity, t
             row["signed_url"] = urls.get(row.get("file_path"))
         return JSONResponse({"success": True, "uploaded": [_attachment_json(r, current_user) for r in uploaded], "failed": failed})
 
-    async def _owned_attachment(product_id, attachment_id, user, action, request=None):
+    @offload_blocking
+    def _owned_attachment(product_id, attachment_id, user, action, request=None):
         product, error = _load_active_product(product_id)
         if error:
             raise HTTPException(error[0], error[1])

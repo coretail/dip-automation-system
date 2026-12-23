@@ -10,6 +10,7 @@ from fastapi.responses import HTMLResponse, RedirectResponse
 
 from app.flash_cookie import clean_visible_text, set_flash_cookie
 from app.security import assert_same_tenant
+from app.offload import offload_blocking
 
 WIB = ZoneInfo("Asia/Jakarta")
 
@@ -37,7 +38,8 @@ def register_sample_routes(
 ):
     # 1. PROSES POST CREATION SAMPLE (Kode FSP Manual)
     @app.post("/sample-submissions/create")
-    async def create_sample_submission(
+    @offload_blocking
+    def create_sample_submission(
         request: Request,
         sample_prefix: str = Form("FSP"),     # <-- Cuma nangkep Prefix
         brand_id: str = Form(...),
@@ -254,7 +256,8 @@ def register_sample_routes(
 
     # 3. PROSES POST UPDATE SAMPLE
     @app.post("/sample-submissions/edit/{submission_id}")
-    async def update_sample_submission(
+    @offload_blocking
+    def update_sample_submission(
         request: Request,
         submission_id: str,
         sample_prefix: str = Form("FSP"),   
@@ -390,7 +393,8 @@ def register_sample_routes(
 
     # 4. PROSES HAPUS SAMPLE
     @app.post("/sample-submissions/delete/{submission_id}")
-    async def delete_sample_submission(request: Request, submission_id: str,
+    @offload_blocking
+    def delete_sample_submission(request: Request, submission_id: str,
                                        current_user: dict = Depends(get_current_user)):
         # Baca baris SEBELUM dihapus. Setelah dihapus, isinya hilang begitu saja
         # dan tidak ada cara merekonstruksi apa yang pernah tersimpan.

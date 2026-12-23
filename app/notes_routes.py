@@ -14,6 +14,8 @@ from fastapi.templating import Jinja2Templates
 
 from app.database import supabase
 from app.flash_cookie import decode_flash_value, set_flash_cookie
+from app.offload import offload_blocking
+from app.profile_status import is_not_activated
 
 WIB = ZoneInfo("Asia/Jakarta")
 templates = Jinja2Templates(directory="app/templates")
@@ -263,7 +265,8 @@ def register_notes_routes(app, get_current_user, get_ed_notification_count, log_
     """Attach notes endpoints to the FastAPI app (avoids circular imports)."""
 
     @app.get("/api/notes/users")
-    async def api_notes_users(q: str = "", current_user: dict = Depends(get_current_user)):
+    @offload_blocking
+    def api_notes_users(q: str = "", current_user: dict = Depends(get_current_user)):
         # Exclude user pending (status='pending') dari dropdown mention/Notes.
         # Fail-soft: bila kolom status belum ada di schema, retry tanpa kolom status.
         status_col_present = True
@@ -293,7 +296,7 @@ def register_notes_routes(app, get_current_user, get_ed_notification_count, log_
             if not username or r.get("id") == current_user.get("id"):
                 continue
             # Exclude user pending dari dropdown mention/Notes.
-            if status_col_present and r.get("status") == "pending":
+            if status_col_present and is_not_activated(r.get("status")):
                 continue
             if qn and qn not in username.lower() and qn not in display_name.lower():
                 continue
@@ -303,7 +306,8 @@ def register_notes_routes(app, get_current_user, get_ed_notification_count, log_
         return JSONResponse({"items": items})
 
     @app.get("/api/notes/products")
-    async def api_notes_products(q: str = "", current_user: dict = Depends(get_current_user)):
+    @offload_blocking
+    def api_notes_products(q: str = "", current_user: dict = Depends(get_current_user)):
         qn = _sanitize_ilike(q)
         rows = []
         try:
@@ -344,7 +348,8 @@ def register_notes_routes(app, get_current_user, get_ed_notification_count, log_
         return JSONResponse({"items": items})
 
     @app.get("/api/notes/raw-materials")
-    async def api_notes_raw_materials(q: str = "", current_user: dict = Depends(get_current_user)):
+    @offload_blocking
+    def api_notes_raw_materials(q: str = "", current_user: dict = Depends(get_current_user)):
         qn = _sanitize_ilike(q)
         rows = []
         try:
@@ -374,7 +379,8 @@ def register_notes_routes(app, get_current_user, get_ed_notification_count, log_
         return JSONResponse({"items": items})
 
     @app.get("/api/notes/brands")
-    async def api_notes_brands(q: str = "", current_user: dict = Depends(get_current_user)):
+    @offload_blocking
+    def api_notes_brands(q: str = "", current_user: dict = Depends(get_current_user)):
         qn = _sanitize_ilike(q)
         rows = []
         try:
@@ -399,7 +405,8 @@ def register_notes_routes(app, get_current_user, get_ed_notification_count, log_
         return JSONResponse({"items": items})
 
     @app.get("/api/notes/mentions/unread-count")
-    async def api_notes_unread_count(current_user: dict = Depends(get_current_user)):
+    @offload_blocking
+    def api_notes_unread_count(current_user: dict = Depends(get_current_user)):
         """Read-only. Do NOT mark mentions as read — this is polled from every page."""
         count = 0
         try:
@@ -690,7 +697,8 @@ def register_notes_routes(app, get_current_user, get_ed_notification_count, log_
         )
 
     @app.post("/notes")
-    async def create_note(
+    @offload_blocking
+    def create_note(
         request: Request,
         body: str = Form(...),
         product_ids: str = Form(""),
@@ -829,7 +837,8 @@ def register_notes_routes(app, get_current_user, get_ed_notification_count, log_
         return RedirectResponse(url="/notes?status=created", status_code=303)
 
     @app.post("/notes/{note_id}/delete")
-    async def delete_note(request: Request, note_id: str,
+    @offload_blocking
+    def delete_note(request: Request, note_id: str,
                           current_user: dict = Depends(get_current_user)):
         try:
             res = supabase.table("team_notes").select("id, author_id, body").eq("id", note_id).execute()
@@ -849,7 +858,8 @@ def register_notes_routes(app, get_current_user, get_ed_notification_count, log_
         return RedirectResponse(url="/notes?status=deleted", status_code=303)
 
     @app.post("/notes/{note_id}/complete")
-    async def complete_note(
+    @offload_blocking
+    def complete_note(
         request: Request,
         note_id: str,
         completion_note: str = Form(""),
@@ -881,7 +891,8 @@ def register_notes_routes(app, get_current_user, get_ed_notification_count, log_
         return RedirectResponse(url="/notes?status=completed", status_code=303)
 
     @app.post("/notes/{note_id}/reopen")
-    async def reopen_note(request: Request, note_id: str,
+    @offload_blocking
+    def reopen_note(request: Request, note_id: str,
                           current_user: dict = Depends(get_current_user)):
         try:
             # Validasi note ada & otorisasi (hanya penulis atau admin).
