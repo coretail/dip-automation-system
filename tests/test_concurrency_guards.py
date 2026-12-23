@@ -670,6 +670,71 @@ def test_p3_logging_audit_paths_offload_success_and_formula_failure():
           and failed_outcome == "failed" and failed_response.status_code == 303)
 
 
+def test_upload_cli_staging_bootstrap():
+    """Run the real CLI in an isolated repo with synthetic settings and no network."""
+    import shutil
+    import subprocess
+    import tempfile
+
+    from app.staging_preflight import STAGING_HOST
+
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        (root / "tests").mkdir()
+        (root / "app").mkdir()
+        (root / "app/__init__.py").touch()
+        for path in ("tests/e2e_upload_staging.py", "app/config.py",
+                     "app/object_store.py", "app/staging_preflight.py"):
+            shutil.copyfile(ROOT / path, root / path)
+        (root / ".env.staging").write_text(
+            f"DIP_APP_ENV=staging\nSUPABASE_URL=https://{STAGING_HOST}\n"
+            "SUPABASE_KEY=dummy\nSUPABASE_SERVICE_ROLE_KEY=dummy\n"
+            "STORAGE_BACKEND=r2\nR2_BUCKET_SUFFIX=-stg\nR2_ACCOUNT_ID=dummy\n"
+            "R2_ACCESS_KEY_ID=dummy\nR2_SECRET_ACCESS_KEY=dummy\n"
+            'R2_PUBLIC_BASES={"legal-documents-stg":"https://cdn.invalid"}\n',
+            encoding="utf-8",
+        )
+        (root / "staging.log").write_text("STAGING PREFLIGHT PASS", encoding="utf-8")
+        (root / "supabase.py").write_text(
+            """import os
+
+class FakeDB:
+    def chain(self, *args):
+        return self
+    table = select = eq = limit = execute = chain
+    data = [{"id": "fixture", "file_url": os.environ["TEST_NIB_URL"]}]
+
+    @property
+    def storage(self):
+        raise SystemExit("fixture: snapshot reached")
+
+def create_client(*args):
+    return FakeDB()
+""", encoding="utf-8",
+        )
+        env = {k: os.environ[k] for k in ("PATH", "SYSTEMROOT", "TEMP", "TMP") if k in os.environ}
+        env.update(STAGING_ADMIN_EMAIL="test@example.invalid", STAGING_ADMIN_PASSWORD="dummy",
+                   TEST_NIB_URL="https://cdn.invalid/company-docs/nib_erfi.pdf")
+
+        def run_cli(**overrides):
+            return subprocess.run(
+                [sys.executable, "-I", "tests/e2e_upload_staging.py", "--log", "staging.log"],
+                cwd=root, env={**env, **overrides}, capture_output=True,
+                text=True, encoding="utf-8", errors="replace", timeout=30,
+            )
+
+        ok = run_cli()
+        check("CLI loads staging R2 URL without PYTHONPATH",
+              ok.returncode == 1 and ok.stderr.strip().endswith("fixture: snapshot reached")
+              and "[PASS] preflight URL NIB" in ok.stdout)
+        mismatch = run_cli(TEST_NIB_URL="https://old.invalid/nib.pdf")
+        check("CLI rejects stale URL before snapshot",
+              mismatch.returncode == 1 and "[ABORT] preflight URL NIB" in mismatch.stderr)
+        conflict = run_cli(STORAGE_BACKEND="supabase")
+        check("CLI rejects inherited storage settings",
+              conflict.returncode == 1 and "[ABORT] [upload-shell]" in conflict.stderr)
+
+
 def test_p3_staging_log_capture_and_conditional_nib_restore():
     import logging
     from scripts.run_staging_8017 import configure_staging_logging

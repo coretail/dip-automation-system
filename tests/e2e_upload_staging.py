@@ -39,6 +39,8 @@ from pathlib import Path
 from urllib.parse import urlparse
 
 ROOT = Path(__file__).resolve().parents[1]
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
 ENV_FILE = ROOT / ".env.staging"
 
 DOC_TYPE = "nib"
@@ -81,12 +83,25 @@ def make_pdf(marker: str) -> bytes:
     return bytes(out)
 
 
-def load_staging_env() -> dict:
-    from dotenv import dotenv_values
+def load_staging_env(base_url: str) -> dict:
+    """Validate the CLI process before object_store lazily imports app.config."""
+    from app.staging_preflight import (
+        REQUIRED_KEYS, check_shell_clean, parse_dotenv_file,
+        validate_effective_env, validate_staging_file,
+    )
 
     if not ENV_FILE.exists():
         sys.exit(f"[ABORT] {ENV_FILE.name} tidak ditemukan.")
-    return {k: (v or "").strip() for k, v in dotenv_values(str(ENV_FILE)).items()}
+    try:
+        check_shell_clean(os.environ, caller="upload-shell")
+        cfg = parse_dotenv_file(ENV_FILE)
+        validate_staging_file(cfg, caller="upload-file")
+        guard(cfg, base_url)
+        os.environ.update({key: cfg[key] for key in REQUIRED_KEYS})
+        validate_effective_env(os.environ, caller="upload-effective")
+    except RuntimeError as exc:
+        sys.exit(f"[ABORT] {exc}")
+    return cfg
 
 
 def guard(cfg: dict, base_url: str) -> None:
@@ -329,8 +344,7 @@ def main() -> int:
     if not (email and password):
         sys.exit("[ABORT] set STAGING_ADMIN_EMAIL dan STAGING_ADMIN_PASSWORD (akun admin STAGING).")
 
-    cfg = load_staging_env()
-    guard(cfg, args.base_url)
+    cfg = load_staging_env(args.base_url)
 
     log_path = Path(args.log) if args.log else None
     if not log_path:
