@@ -676,6 +676,30 @@ def test_p3_staging_log_capture_and_conditional_nib_restore():
     from app import object_store
     import e2e_upload_staging as upload_e2e
 
+    prior_public_url = object_store.public_url
+    canonical_nib_url = "https://r2-staging.example/legal-documents/company-docs/nib_erfi.pdf"
+    public_url_calls = []
+    object_store.public_url = lambda bucket, path, client=None: (
+        public_url_calls.append((bucket, path, client)) or canonical_nib_url
+    )
+    try:
+        fake_db_for_preflight = object()
+        matches, detail = upload_e2e.preflight_nib_backend_url(canonical_nib_url, fake_db_for_preflight)
+        check("P3 NIB URL kanonis aktif lolos preflight read-only",
+              matches and "cocok" in detail and public_url_calls == [
+                  (upload_e2e.BUCKET_LOGICAL, upload_e2e.KEY, fake_db_for_preflight)
+              ])
+        public_url_calls.clear()
+        matches, detail = upload_e2e.preflight_nib_backend_url(
+            "https://project.supabase.co/storage/v1/object/public/legal-documents/company-docs/nib_erfi.pdf",
+            fake_db_for_preflight,
+        )
+        check("P3 NIB URL mismatch aborts preflight sebelum mutasi",
+              not matches and "dibatalkan sebelum perubahan" in detail
+              and len(public_url_calls) == 1)
+    finally:
+        object_store.public_url = prior_public_url
+
     root = logging.getLogger()
     old_handlers, old_level = root.handlers[:], root.level
     capture = io.StringIO()

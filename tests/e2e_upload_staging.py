@@ -263,6 +263,28 @@ def _conditional_restore_object(provider: str, db, cfg: dict, data: bytes, etag:
     raise ValueError("unknown NIB storage provider")
 
 
+def validate_nib_backend_url(file_url: str, canonical_url: str) -> tuple[bool, str]:
+    """Refuse the fixed-key fixture unless the DB points at the active backend."""
+    if not file_url:
+        return False, "URL NIB DB kosong; upload fixture dibatalkan sebelum perubahan."
+    if not canonical_url:
+        return False, "URL kanonis backend aktif kosong; upload fixture dibatalkan sebelum perubahan."
+    if file_url != canonical_url:
+        return False, (
+            "URL NIB DB tidak cocok dengan URL kanonis backend aktif; "
+            "upload dibatalkan sebelum perubahan DB atau storage."
+        )
+    return True, "URL NIB cocok dengan backend aktif."
+
+
+def preflight_nib_backend_url(file_url: str, db) -> tuple[bool, str]:
+    """Build the canonical URL with the application storage helper, read-only."""
+    from app import object_store
+
+    canonical_url = object_store.public_url(BUCKET_LOGICAL, KEY, client=db)
+    return validate_nib_backend_url(file_url, canonical_url)
+
+
 def check_r2(cfg: dict, expected: bytes) -> None:
     from botocore.exceptions import ClientError
 
@@ -327,6 +349,10 @@ def main() -> int:
     prior_row = (row_resp.data or [None])[0]
     if prior_row is None or not prior_row.get("file_url"):
         sys.exit("[ABORT] NIB staging PT Erfi harus sudah ada agar fixture dapat dipulihkan.")
+    url_matches, url_detail = preflight_nib_backend_url(prior_row.get("file_url"), db)
+    if not url_matches:
+        sys.exit(f"[ABORT] preflight URL NIB: {url_detail}")
+    print(f"[PASS] preflight URL NIB: {url_detail}")
     prior_supabase, prior_supabase_etag = _supabase_object_snapshot(db)
     prior_r2, prior_r2_etag = _r2_object_snapshot(cfg)
     if not prior_supabase_etag or not prior_r2_etag:
