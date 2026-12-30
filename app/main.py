@@ -1,5 +1,7 @@
 import os as _os
 import asyncio
+from collections import OrderedDict
+from time import monotonic as _monotonic
 
 # Validasi mentah SEBELUM modul pembuat klien / FastAPI diimpor. Hanya aktif
 # bila DIP_APP_ENV=staging. Tanpa Settings, tanpa supabase, tanpa network.
@@ -12,12 +14,8 @@ if _os.getenv("DIP_APP_ENV", "").strip().lower() == "staging":
 from fastapi import FastAPI, Request, Form, HTTPException, Response, File, UploadFile, status, Depends
 from app.offload import offload_blocking
 from app.profile_status import is_not_activated
-import logging as _logging
 import threading as _threading
-
-_logger = _logging.getLogger("dip.session")
-_session_expired_last: dict[tuple[str, str], int] = {}
-_SESSION_SUMMARY_INTERVAL = 300  # detik; ringkas 401 berulang per (email, path)
+from fastapi.routing import APIRoute
 from fastapi.responses import HTMLResponse, RedirectResponse, StreamingResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
@@ -275,10 +273,31 @@ def _extract_jwt_payload(token: str) -> dict:
     except Exception:
         return {}
 
-def _extract_jwt_email(token: str):
-    """Best-effort baca email/sub dari payload JWT (buat log doang, tanpa validasi signature)."""
-    payload = _extract_jwt_payload(token)
-    return payload.get("email") or payload.get("sub") or "-"
+
+_SESSION_SUMMARY_INTERVAL = 300
+_SESSION_CACHE_MAX = 256
+_session_expired_last: OrderedDict[str, float] = OrderedDict()
+_session_expired_lock = _threading.Lock()
+
+
+def _should_log_session_expired(route: str) -> bool:
+    """Satu ringkasan per pola route. Duplikat tidak memperpanjang TTL."""
+    with _session_expired_lock:
+        now = _monotonic()
+        # Urutan penyisipan sama dengan urutan kedaluwarsa.
+        while _session_expired_last:
+            oldest = next(iter(_session_expired_last.values()))
+            if now - oldest < _SESSION_SUMMARY_INTERVAL:
+                break
+            _session_expired_last.popitem(last=False)
+
+        if route in _session_expired_last:
+            return False
+        if len(_session_expired_last) >= _SESSION_CACHE_MAX:
+            _session_expired_last.popitem(last=False)
+        _session_expired_last[route] = now
+        return True
+
 
 def _add_years(d: date, years: int) -> date:
     """Tambah tahun ke tanggal, aman buat kasus 29 Feb kena tahun non-kabisat."""
@@ -1556,26 +1575,12 @@ async def logout(request: Request):
 async def custom_http_exception_handler(request: Request, exc: HTTPException):
     # Kalau error-nya 401 (Unauthorized / Sesi Habis)
     if exc.status_code == status.HTTP_401_UNAUTHORIZED:
-        # 💡 LOG SESSION EXPIRED / UNAUTHORIZED (token sudah kadaluarsa, email dibaca
-        # dari payload JWT best-effort tanpa validasi signature)
-        waktu_exp = datetime.now(WIB).strftime("%Y-%m-%d %H:%M:%S WIB")
-        try:
-            token_cookie = request.cookies.get("access_token")
-            email_log = _extract_jwt_email(token_cookie.replace("Bearer ", "")) if token_cookie else "-"
-        except Exception:
-            email_log = "-"
-        _now_ts = int(datetime.now(WIB).timestamp())
-        _key = (str(email_log), request.url.path)
-        _last = _session_expired_last.get(_key)
-        if _last is None or (_now_ts - _last) >= _SESSION_SUMMARY_INTERVAL:
-            _session_expired_last[_key] = _now_ts
-            print("\n" + _LOG_RULE)
-            print(f"⏰ [SESSION EXPIRED] Path: {request.url.path}")
-            print(_log_field("Email", email_log))
-            print(_log_field("Waktu", waktu_exp))
-            print(_LOG_RULE + "\n")
-        else:
-            _logger.debug("[SESSION EXPIRED] %s email=%s suppressed_until=%ss", request.url.path, email_log, _SESSION_SUMMARY_INTERVAL - (_now_ts - _last))
+        # Hanya pola route terdaftar, tanpa path mentah atau klaim JWT.
+        route = request.scope.get("route")
+        pattern = route.path if isinstance(route, APIRoute) else "unmatched"
+        if _should_log_session_expired(pattern):
+            waktu_exp = datetime.now(WIB).strftime("%Y-%m-%d %H:%M:%S WIB")
+            print(f"⏰ [SESSION EXPIRED] route={pattern} waktu={waktu_exp}")
 
         return RedirectResponse(
             url="/login?warning=session_expired", 
