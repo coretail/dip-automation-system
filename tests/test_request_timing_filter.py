@@ -185,6 +185,33 @@ async def _check_metrics():
         async def success(scope, receive, send):
             assert metrics.active == 1
 
+        routes = [
+            ("GET", f"bab{i}/preview") for i in range(1, 5)
+        ] + [
+            ("GET", "finished-spec/preview"),
+            ("POST", "batch-coding/generate"),
+            ("POST", "monitoring-efek-samping/generate"),
+            ("POST", "lampiran"),
+        ]
+        for method, path in routes:
+            log.reset_mock()
+            scope.update(method=method, path=f"/products/private/{path}")
+            with patch("app.request_timing.psutil.Process") as process:
+                process.return_value.memory_info.side_effect = [
+                    SimpleNamespace(rss=mib * 2**20) for mib in (120.25, 137.75)
+                ]
+                await RequestTimingMiddleware(success, metrics)(scope, None, None)
+            start, end = [call.args[0] % call.args[1:] for call in log.call_args_list]
+            assert f"bucket={path.split('/')[-1]}" in start
+            assert "rss_mib=120.2" in start and "rss_mib=137.8" in end
+            assert "private" not in start + end
+
+        log.reset_mock()
+        with patch("app.request_timing.psutil.Process", side_effect=OSError):
+            await RequestTimingMiddleware(success, metrics)(scope, None, None)
+        assert log.call_count == 2
+        assert all("rss_mib=None" in call.args[0] % call.args[1:] for call in log.call_args_list)
+
         log.side_effect = OSError
         await RequestTimingMiddleware(success, metrics)(scope, None, None)
         assert metrics.active == 0

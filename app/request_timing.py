@@ -6,6 +6,7 @@ import logging
 import os
 from time import perf_counter
 
+import psutil
 from starlette.datastructures import MutableHeaders
 
 logger = logging.getLogger("uvicorn.error.timing")
@@ -14,11 +15,19 @@ logger = logging.getLogger("uvicorn.error.timing")
 _QUIET_SLOW_MS = 1000.0
 
 
+def _rss_mib():
+    try:
+        return round(psutil.Process().memory_info().rss / 2**20, 1)
+    except Exception:
+        return None
+
+
 def _bucket(path):
     if path == "/health" or path.startswith("/static/"):
         return None
     parts = path.rstrip("/").split("/")
-    for name in ("download-zip", "zip", "export-xlsx", "download", "pdf", "variants", "edit", "nies", "raw-materials"):
+    for name in ("download-zip", "zip", "export-xlsx", "download", "pdf", "variants", "edit",
+                 "preview", "generate", "lampiran", "nies", "raw-materials"):
         if name in parts:
             return name
     return None
@@ -59,8 +68,8 @@ class RequestTimingMiddleware:
                     bucket = _bucket(path)
                     if bucket:
                         request_id = uuid4().hex
-                        logger.info("request_timing event=START request_id=%s method=%s bucket=%s",
-                                    request_id, method, bucket)
+                        logger.info("request_timing event=START request_id=%s method=%s bucket=%s rss_mib=%s",
+                                    request_id, method, bucket, _rss_mib())
             await self.app(scope, receive, send_timed)
         finally:
             if self.metrics is not None:
@@ -71,7 +80,7 @@ class RequestTimingMiddleware:
             if enabled and not routine_ok:
                 with suppress(Exception):
                     route = getattr(scope.get("route"), "path", "unmatched")
-                    suffix = f" event=END request_id={request_id}" if request_id else ""
+                    suffix = f" event=END request_id={request_id} rss_mib={_rss_mib()}" if request_id else ""
                     logger.info(
                         "request_timing method=%s route=%s status=%s duration_ms=%.2f%s",
                         method, route, status, elapsed_ms, suffix,
