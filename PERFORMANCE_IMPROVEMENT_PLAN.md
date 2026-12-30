@@ -1,6 +1,6 @@
 # Roadmap Improvement Performa dan Memori DIP Automation System
 
-**Status:** 1A dan 1B tersedia di branch lokal, belum di-deploy.
+**Status:** 1A dan 1B telah digabung melalui PR #150. Implementasi 2 lulus pengujian lokal.
 **Revisi:** 30 Desember 2026, setelah review PR #149  
 **Referensi kode:** main `5f56b6a` (PR #148), Python 3.15.3, FastAPI, Supabase.  
 **Target pembanding:** satu web process, batas container 512 MiB.
@@ -82,8 +82,8 @@ Referensi teknis: [Starlette thread pool](https://starlette.dev/threadpool/), [A
 **Usulan branch:** `fix/disposable-supabase-client`  
 **Area:** `app/staging_guard.py::staging_client`; caller `app/main.py` (login), `app/profile_routes.py` (change password), **`app/admin_users_routes.py` (admin delete user)**. `app/activate_routes.py` sudah memakai opsi disposable.
 
-- [ ] Pusatkan opsi di helper `staging_client()`: pertahankan pemeriksaan target dan key, gunakan opsi baru untuk setiap client. Jangan mengubah shared singleton `app.database.supabase`.
-- [ ] Pada Supabase SDK yang dipin 2.31.0, `SyncClientOptions.replace()` memakai `new_value or self.old_value` untuk kedua flag boolean. Jika nilai sebelumnya `True`, `replace(...=False)` tidak benar-benar mematikannya. Gunakan konstruktor langsung seperti pola activation:
+- [x] Pusatkan opsi di helper `staging_client()`: pertahankan pemeriksaan target dan key, gunakan opsi baru untuk setiap client. Jangan mengubah shared singleton `app.database.supabase`.
+- [x] Pada Supabase SDK yang dipin 2.31.0, `SyncClientOptions.replace()` memakai `new_value or self.old_value` untuk kedua flag boolean. Jika nilai sebelumnya `True`, `replace(...=False)` tidak benar-benar mematikannya. Gunakan konstruktor langsung seperti pola activation:
 
 ```python
 from supabase.lib.client_options import SyncClientOptions
@@ -95,9 +95,11 @@ return create_client(
 )
 ```
 
-- [ ] Verifikasi opsi efektif pada pinned SDK (bukan hanya assert argument mock); disposable sign-in tidak membutuhkan timer auto-refresh/persist session. Login menggunakan access token dari hasil sign-in untuk cookie; tidak ditemukan penyimpanan refresh token di jalur login yang diperiksa. Tidak ada pekerjaan rotasi refresh token dalam scope. Pertahankan hasil sign-in, profile check, greeting, cookies/expiry, status akses akun dan admin action.
-- [ ] Client sementara dilepas setelah operasi selesai termasuk exception. SDK belum menyediakan public close API untuk keseluruhan client sebagaimana komentar di route password; jangan memanggil API internal, sign-out/revoke user, atau menutup shared HTTP client. Bila memilih explicit owned HTTP client/close, audit ownership dan API yang didukung sebagai perubahan terukur terpisah.
-- [ ] Uji login email/username sukses dan gagal, profil missing/pending/inactive, pergantian password benar/salah, staging guard fail-closed, dan admin delete melalui mock/fixture lokal terisolasi (jangan hapus akun production). Pastikan client admin tetap memiliki otorisasi yang benar; login tidak menggunakan ulang verifier sebagai service role. Uji timer/thread pada pengulangan disposable bila praktis, bukan load auth sungguhan.
+- [x] Verifikasi opsi efektif pada pinned SDK (bukan hanya assert argument mock); disposable sign-in tidak membutuhkan timer auto-refresh/persist session. Login menggunakan access token dari hasil sign-in untuk cookie; tidak ditemukan penyimpanan refresh token di jalur login yang diperiksa. Tidak ada pekerjaan rotasi refresh token dalam scope. Pertahankan hasil sign-in, profile check, greeting, cookies/expiry, status akses akun dan admin action.
+- [x] Client sementara dilepas setelah operasi selesai termasuk exception. SDK belum menyediakan public close API untuk keseluruhan client sebagaimana komentar di route password; jangan memanggil API internal, sign-out/revoke user, atau menutup shared HTTP client. Bila memilih explicit owned HTTP client/close, audit ownership dan API yang didukung sebagai perubahan terukur terpisah.
+- [x] Uji login email/username sukses dan gagal, profil missing/pending/inactive, pergantian password benar/salah, staging guard fail-closed, dan admin delete melalui mock/fixture lokal terisolasi (jangan hapus akun production). Pastikan client admin tetap memiliki otorisasi yang benar; login tidak menggunakan ulang verifier sebagai service role. Uji timer/thread pada pengulangan disposable bila praktis, bukan load auth sungguhan.
+
+**Verifikasi lokal (Python 3.12, Supabase 2.31.0)** — Sign-in berulang dengan respons HTTP simulasi mengembalikan sesi tanpa memulai timer refresh atau menulis ke storage. Client admin baru memakai otorisasi service role. Tes mencakup login email/username, profil hilang, kedua status belum aktif (`pending` dan `cancelling`), password benar/salah, guard staging dan admin delete simulasi. Referensi lokal dilepas tanpa sign-out. Waktu pelepasan resource SDK bergantung pada garbage collection. Belum diuji di staging.
 
 **DoD:** opsi benar-benar false, caller tetap berjalan, tidak muncul timer yang tidak perlu; catat verifikasi singkat. Perbaikan kecil tidak ditahan hanya karena B1 formal/staging remote belum ada.
 
@@ -224,7 +226,7 @@ Untuk fix preventif, cukup hasil test (satu submit, flag false, bound cache) dan
 
 - [ ] P1.1A Logging ringan + baseline historis
 - [ ] P1.1B Threadpool limiter (6 token awal, evaluasi)
-- [ ] P1.2 Disposable client
+- [x] P1.2 Disposable client
 - [ ] P1.3 Save lock
 - [ ] P1.4 Bounded cache
 - [ ] Review data dan putuskan prioritas P2 (percepat varian jika perlu)

@@ -218,19 +218,25 @@ def test_login_profile_error_service_unavailable():
 def test_login_with_profile_succeeds():
     main_mod = _load_module()
     client, orig = _login_client(main_mod, profile_rows=[], has_profile=True)
+    from unittest.mock import patch
     try:
-        r = client.post("/login", data={"email": USER_EMAIL, "password": "pw123456"},
-                        follow_redirects=False)
-        assert r.status_code == 303, f"profil ada harus sukses 303, dapat {r.status_code}"
-        loc = r.headers.get("location", "")
-        assert loc == "/", f"profil ada harus redirect /, dapat {loc}"
-        assert "access_token" in r.headers.get("set-cookie", ""), "profil ada harus set cookie"
-        print("[PASS] login profil ada -> sukses seperti sebelumnya")
+        with patch.object(main_mod, "_generate_ai_greeting_phrase", return_value=None), \
+                patch.object(main_mod, "touch_user_presence"):
+            for identifier in (USER_EMAIL, "testeruser"):
+                data = {"email": identifier, "password": "dummy"}
+                r = client.post("/login", data=data, follow_redirects=False)
+                assert r.status_code == 303 and r.headers["location"] == "/"
+                assert "access_token" in r.cookies and "greeting_cache" in r.cookies
+                with patch.object(_FakeClientAuth, "sign_in_with_password", side_effect=ValueError):
+                    r = client.post("/login", data=data, follow_redirects=False)
+                    assert r.headers["location"] == "/login?error=invalid_credentials"
+                    assert "access_token" not in r.cookies
     finally:
         _restore_login(main_mod, orig)
 
 
 def _login_client(main_mod, profile_rows, fail_login_profile=False, has_profile=False):
+    main_mod.limiter.reset()  # Isolasi kuota login per skenario lokal.
     import app.staging_guard as sg
     orig_supabase = main_mod.supabase
     orig_sg = sg.staging_client
@@ -361,7 +367,71 @@ def test_protected_route_403_no_data():
         main_mod.supabase = orig
 
 
+def test_unactivated_login():
+    main_mod = _load_module()
+    for status in ("pending", "cancelling"):
+        client, orig = _login_client(main_mod, [{"id": USER_ID, "status": status}])
+        try:
+            r = client.post("/login", data={"email": USER_EMAIL, "password": "dummy"},
+                            follow_redirects=False)
+            assert r.headers["location"] == "/login?error=account_pending"
+            assert "access_token" not in r.cookies
+        finally:
+            _restore_login(main_mod, orig)
+
+
+def test_disposable_client():
+    import httpx
+    import app.staging_guard as guard
+    from unittest.mock import patch
+
+    settings = SimpleNamespace(supabase_url="https://example.invalid",
+                               supabase_service_role_key="dummy-role", supabase_key="dummy-anon")
+    with patch.object(guard, "_settings", return_value=settings), patch.dict(os.environ, DIP_APP_ENV="staging"), \
+            patch("supabase.create_client") as create:
+        try:
+            guard.staging_client("login")
+        except RuntimeError:
+            pass
+        else:
+            raise AssertionError("Guard accepted invalid staging host")
+        create.assert_not_called()
+
+    def respond(_, request, **kwargs):
+        assert request.headers["authorization"] == "Bearer dummy-role"
+        if request.method == "DELETE":
+            assert request.url.path.endswith("/admin/users/" + USER_ID)
+            return httpx.Response(200, json={"id": USER_ID}, request=request)
+        assert request.url.path.endswith("/token")
+        return httpx.Response(200, request=request, json={
+            "access_token": "dummy-access", "refresh_token": "dummy-refresh",
+            "token_type": "bearer", "expires_in": 3600,
+            "user": {"id": USER_ID, "email": USER_EMAIL, "aud": "authenticated",
+                     "created_at": "2026-01-01T00:00:00Z", "app_metadata": {}, "user_metadata": {}},
+        })
+
+    with patch.object(guard, "_settings", return_value=settings), patch.dict(os.environ, DIP_APP_ENV=""), \
+            patch.object(httpx.Client, "send", respond), patch("threading.Timer.start") as timer:
+        clients = []
+        for caller in ("login", "profile_password", "login", "admin-delete-user"):
+            client = guard.staging_client(caller)
+            assert client.options.auto_refresh_token is False
+            assert client.options.persist_session is False
+            assert all(client.options.storage is not c.options.storage for c in clients)
+            clients.append(client)
+            if caller == "admin-delete-user":
+                client.auth.admin.delete_user(USER_ID)
+            else:
+                with patch.object(client.options.storage, "set_item") as save:
+                    result = client.auth.sign_in_with_password({"email": USER_EMAIL, "password": "dummy"})
+                    assert result.user.id == USER_ID and result.session.access_token
+                    save.assert_not_called()
+        timer.assert_not_called()
+
+
 def main():
+    test_disposable_client()
+    test_unactivated_login()
     test_admin_profile_identik()
     test_staff_profile_identik()
     test_no_row_403()

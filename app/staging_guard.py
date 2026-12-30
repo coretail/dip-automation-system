@@ -74,12 +74,15 @@ def assert_allowed_target(caller: str = "unknown") -> None:
 
 
 def staging_client(caller: str):
-    """Buat client Supabase hanya setelah guard lolos (tidak mencetak secret)."""
+    """Client sekali pakai. Setelah sign-in, jangan gunakan lagi untuk operasi admin."""
     from supabase import create_client
+    from supabase.lib.client_options import SyncClientOptions
 
     assert_allowed_target(caller)
     url = _staging_url()
     key = _settings().supabase_service_role_key or os.getenv("SUPABASE_SERVICE_ROLE_KEY", "")
     if not url or not key:
         raise RuntimeError(f"[{caller}] konfigurasi Supabase tidak lengkap. Dibatalkan.")
-    return create_client(url, key)
+    # SDK 2.31.0: replace() tidak bisa menimpa True dengan False.
+    options = SyncClientOptions(auto_refresh_token=False, persist_session=False)
+    return create_client(url, key, options=options)
