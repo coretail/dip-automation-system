@@ -429,7 +429,73 @@ def test_disposable_client():
         timer.assert_not_called()
 
 
+def test_session_expired_cache():
+    from collections import OrderedDict
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Barrier
+    from unittest.mock import patch
+
+    main = _load_module()
+    cache = OrderedDict()
+    allow = main._should_log_session_expired
+    with patch.object(main, "_session_expired_last", cache), \
+            patch.object(main, "_monotonic", return_value=0) as clock:
+        assert allow("/a")
+        clock.return_value = 299
+        assert not allow("/a")
+        assert allow("/b")
+        clock.return_value = 300
+        assert allow("/a")
+        assert list(cache) == ["/b", "/a"]
+        clock.return_value = 600
+        assert allow("/new") and list(cache) == ["/new"]
+
+        cap = main._SESSION_CACHE_MAX
+        for i in range(cap * 10):
+            assert allow(f"/route-{i}")
+            assert len(cache) <= cap
+        assert list(cache) == [f"/route-{i}" for i in range(cap * 9, cap * 10)]
+
+        barrier = Barrier(12)
+
+        def submit(_):
+            barrier.wait(timeout=10)
+            return allow("/parallel")
+
+        with ThreadPoolExecutor(max_workers=12) as pool:
+            assert sum(pool.map(submit, range(12))) == 1
+            assert all(pool.map(allow, (f"/unique-{i}" for i in range(cap * 2))))
+        assert len(cache) == cap
+
+
+def test_session_expired_redirect_and_privacy():
+    from collections import OrderedDict
+    from unittest.mock import patch
+    from fastapi import Request
+    from fastapi.routing import APIRoute
+
+    main = _load_module()
+    cache = OrderedDict()
+    route = APIRoute("/products/{id}/edit", lambda: None)
+    with patch.object(main, "_session_expired_last", cache), patch("builtins.print") as output, \
+            patch.object(main, "_extract_jwt_payload") as decode:
+        for i, matched in enumerate((route, route, None, None)):
+            request = Request({"type": "http", "route": matched,
+                               "path": f"/products/private-{i}/edit", "query_string": b"q=private",
+                               "headers": [(b"cookie", b"access_token=private")]})
+            response = asyncio.run(main.custom_http_exception_handler(request, HTTPException(401)))
+            assert response.status_code == 303
+            assert response.headers["location"] == "/login?warning=session_expired"
+        decode.assert_not_called()
+        assert list(cache) == [route.path, "unmatched"]
+        assert output.call_count == 2
+        assert "private" not in str(output.call_args_list)
+        assert route.path in output.call_args_list[0].args[0]
+
+
 def main():
+    test_session_expired_cache()
+    test_session_expired_redirect_and_privacy()
     test_disposable_client()
     test_unactivated_login()
     test_admin_profile_identik()

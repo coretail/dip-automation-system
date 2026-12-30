@@ -1,6 +1,6 @@
 # Roadmap Improvement Performa dan Memori DIP Automation System
 
-**Status:** 1A dan 1B telah digabung melalui PR #150. No. 2 telah digabung melalui PR #152. No. 3 lulus pengujian lokal.
+**Status:** 1A dan 1B telah digabung melalui PR #150. No. 2 telah digabung melalui PR #152. No. 3 telah digabung melalui PR #153. No. 4 diimplementasikan lokal.
 **Revisi:** 30 Desember 2026, setelah review PR #149  
 **Referensi kode:** main `5f56b6a` (PR #148), Python 3.15.3, FastAPI, Supabase.  
 **Target pembanding:** satu web process, batas container 512 MiB.
@@ -124,9 +124,13 @@ Referensi: [SDK Supabase v2.31.0 ClientOptions](https://github.com/supabase/supa
 **Usulan branch:** `fix/bound-session-expired-cache`  
 **Area:** `app/main.py::_session_expired_last`.
 
-- [ ] Pertahankan throttle log, tambahkan TTL dengan eviksi entry kedaluwarsa dan max size deterministik (aman terhadap concurrency). Hindari label dari path mentah atau identifier tidak tepercaya; gunakan pola route yang terkontrol dan identifier non-PII bila perlu membedakan sesi.
-- [ ] Unit test TTL, cap dengan input unik berulang, key yang sama, eviction dan concurrency. Jangan ubah status auth/redirect/rate limit.
-- [ ] Dokumentasikan bound dan ukur pertumbuhan cache/threads/RSS bila relevan.
+- [x] Pertahankan throttle log, tambahkan TTL dengan eviksi entry kedaluwarsa dan max size deterministik (aman terhadap concurrency). Hindari label dari path mentah atau identifier tidak tepercaya; gunakan pola route yang terkontrol dan identifier non-PII bila perlu membedakan sesi.
+- [x] Unit test TTL, cap dengan input unik berulang, key yang sama, eviction dan concurrency. Jangan ubah status auth/redirect/rate limit.
+- [x] Dokumentasikan bound dan ukur pertumbuhan cache/threads/RSS bila relevan.
+
+**Implementasi** — Maksimal 256 entri per proses. Satu log 401 per pola route FastAPI untuk semua sesi selama 300 detik sejak log pertama. Route yang tidak dikenali memakai satu label `unmatched`. Cache dan log ini tidak memuat email, JWT atau path mentah. Pada 401 berikutnya, entri kedaluwarsa dibuang berdasarkan waktu monotonik. Jika penuh, entri tertua dikeluarkan lebih dulu dan bisa dicatat lagi sebelum 300 detik. Lock hanya melindungi operasi cache.
+
+**Verifikasi lokal** — Python 3.12, 100.000 kunci sintetis unik. Pada 10.000 dan 100.000 kunci, cache tetap 256 entri, satu thread, RSS proses 65,59 MiB (awal 65,52 MiB). Ini pengukuran satu proses lokal, bukan estimasi penghematan produksi. Uji terpisah dengan 12 thread untuk kunci sama hanya mengizinkan satu log. Redirect 303 ke `/login?warning=session_expired` tetap berlaku.
 
 **DoD:** cache tetap bounded dan perilaku session expired benar. Tidak perlu benchmark penuh sebagai gate untuk fix preventif.
 
@@ -230,7 +234,7 @@ Untuk fix preventif, cukup hasil test (satu submit, flag false, bound cache) dan
 - [ ] P1.1B Threadpool limiter (6 token awal, evaluasi)
 - [x] P1.2 Disposable client
 - [x] P1.3 Save lock
-- [ ] P1.4 Bounded cache
+- [x] P1.4 Bounded cache
 - [ ] Review data dan putuskan prioritas P2 (percepat varian jika perlu)
 - [ ] P2.5 Variants
 - [ ] P2.6 Batch upload
