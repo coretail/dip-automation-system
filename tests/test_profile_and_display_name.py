@@ -736,6 +736,30 @@ def test_display_name_db_error_fails_gracefully():
 # ===========================================================================
 # D. admin_create_user display_name (dari test_admin_create_user_display_name.py)
 # ===========================================================================
+def test_admin_delete_uses_disposable_client():
+    from unittest.mock import MagicMock, patch
+
+    for failure in (None, RuntimeError("simulated")):
+        app, shared, logs = build_admin_create()
+        shared.table = MagicMock()
+        table = shared.table.return_value
+        table.select.return_value.eq.return_value.execute.return_value.data = [{"role": "staff"}]
+        with patch("app.staging_guard.staging_client") as factory:
+            auth = factory.return_value.auth
+            auth.admin.delete_user.side_effect = failure
+            response = asyncio.run(app.routes[("POST", "/admin/users/delete")](
+                SimpleNamespace(), target_uid="target", current_user={"id": "admin", "role": "admin"}))
+            factory.assert_called_once_with("admin-delete-user")
+            auth.admin.delete_user.assert_called_once_with("target")
+            auth.sign_in_with_password.assert_not_called()
+            if failure:
+                table.delete.assert_not_called()
+                assert response.headers["location"].endswith("error=delete_failed")
+            else:
+                table.delete.return_value.eq.assert_called_once_with("id", "target")
+                assert response.headers["location"].endswith("status=delete_success")
+
+
 def test_admin_create_user_sets_display_name():
     app, supabase, logs = build_admin_create()
     endpoint = app.routes[("POST", "/admin/users/create")]
@@ -947,6 +971,7 @@ ALL_TESTS = (
     test_display_name_logs_old_and_new,
     test_display_name_rate_limited,
     test_display_name_db_error_fails_gracefully,
+    test_admin_delete_uses_disposable_client,
     # D. admin_create_user display_name (5)
     test_admin_create_user_sets_display_name,
     test_admin_create_user_truncates_long_username,

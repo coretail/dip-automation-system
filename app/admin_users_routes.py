@@ -1600,10 +1600,8 @@ def register_admin_users_routes(
             # Inisialisasi admin client lewat guard staging (fail-closed)
             from app.staging_guard import staging_client as _staging_client2
 
-            supabase_admin = _staging_client2("admin-delete-user")
-
             # 1. Hapus dari Supabase Auth Service
-            supabase_admin.auth.admin.delete_user(target_uid)
+            _staging_client2("admin-delete-user").auth.admin.delete_user(target_uid)
 
             # 2. Hapus dari tabel profiles.
             # activity_logs.actor_id memakai ON DELETE SET NULL, jadi baris audit milik

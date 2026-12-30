@@ -1398,7 +1398,7 @@ async def login_submit(
         from app.staging_guard import staging_client as _staging_client
 
         try:
-            supabase_admin = _staging_client("login")
+            login_client = _staging_client("login")
         except RuntimeError as _guard_err:
             print(f"❌ Konfigurasi Supabase ditolak guard: {type(_guard_err).__name__}")
             raise HTTPException(status_code=500, detail="Konfigurasi server tidak valid.")
@@ -1406,12 +1406,12 @@ async def login_submit(
         # JIKA YANG DIINPUT BUKAN EMAIL (GA ADA TANDA @)
         if "@" not in login_identifier:
             # Cari di tabel profiles menggunakan client admin bebas hambatan
-            profile_query = supabase_admin.table("profiles").select("id").eq("full_name", login_identifier.lower()).execute()
+            profile_query = login_client.table("profiles").select("id").eq("full_name", login_identifier.lower()).execute()
             
             if profile_query.data:
                 # Kalo username ketemu, ambil email aslinya via admin auth service
                 user_id = profile_query.data[0]["id"]
-                user_auth_data = supabase_admin.auth.admin.get_user_by_id(user_id)
+                user_auth_data = login_client.auth.admin.get_user_by_id(user_id)
                 if not user_auth_data or not getattr(user_auth_data, "user", None) or not getattr(user_auth_data.user, "email", None):
                     return RedirectResponse(url="/login?error=invalid_credentials", status_code=303)
                 login_identifier = user_auth_data.user.email
@@ -1421,7 +1421,7 @@ async def login_submit(
                 return RedirectResponse(url="/login?error=invalid_credentials", status_code=303)
             
         # 2. Authenticate user
-        auth_response = supabase_admin.auth.sign_in_with_password({
+        auth_response = login_client.auth.sign_in_with_password({
             "email": login_identifier,
             "password": password
         })
@@ -1429,7 +1429,7 @@ async def login_submit(
         # 💡 LOG SUCCESS LOGIN
         user_data = auth_response.user
         try:
-            _prof_check = supabase_admin.table("profiles").select("id, status").eq("id", user_data.id).execute()
+            _prof_check = login_client.table("profiles").select("id, status").eq("id", user_data.id).execute()
             if not _prof_check.data:
                 print(f"🚫 [LOGIN DENIED] user={user_data.id} reason=profile_missing")
                 return RedirectResponse(url="/login?error=profile_missing", status_code=303)
@@ -1447,7 +1447,7 @@ async def login_submit(
             ) or (_profile_code == "42703" and "status" in _profile_error)
             if _missing_status:
                 try:
-                    _prof_check = supabase_admin.table("profiles").select("id").eq("id", user_data.id).execute()
+                    _prof_check = login_client.table("profiles").select("id").eq("id", user_data.id).execute()
                     if not _prof_check.data:
                         print(f"🚫 [LOGIN DENIED] user={user_data.id} reason=profile_missing")
                         return RedirectResponse(url="/login?error=profile_missing", status_code=303)
@@ -1476,7 +1476,8 @@ async def login_submit(
         # yang dibuat saat login. Perubahan display_name muncul di sapaan setelah
         # login berikutnya.
         import json
-        profile_resp = supabase_admin.table("profiles").select("full_name, display_name").eq("id", user_data.id).execute()
+        profile_resp = login_client.table("profiles").select("full_name, display_name").eq("id", user_data.id).execute()
+        login_client = None  # Lepas sebelum menunggu greeting AI.
         profile_row = profile_resp.data[0] if profile_resp.data else {}
         # greeting menggunakan display_name (atau fallback ke full_name)
         nama_user = profile_row.get("display_name") or profile_row.get("full_name") or "Kamu"
@@ -1520,6 +1521,10 @@ async def login_submit(
         identitas = mask_email(email) if "@" in email else f"{(email or '-')[:1]}***"
         print(f"\n❌ [LOGIN FAILED] Input: '{identitas}' | Waktu: {waktu_gagal} | Error: {e}\n")
         return RedirectResponse(url="/login?error=invalid_credentials", status_code=303)
+    finally:
+        # Termasuk jalur gagal dan redirect awal. Jangan sign out sesi pengguna.
+        login_client = None
+
 
 @app.post("/logout")
 async def logout(request: Request):
