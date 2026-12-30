@@ -250,8 +250,7 @@
         </nav>
     </div>
 
-    <form method="POST" action="/products/{{ product.id }}/edit" enctype="multipart/form-data"
-        onsubmit="return validateFormulaForm() && validateAllFiles()">
+    <form id="edit-product-form" method="POST" action="/products/{{ product.id }}/edit" enctype="multipart/form-data">
 
         <!-- ================= TAB 1: INFORMASI DASAR ================= -->
         <div id="tab-info" class="edit-tab-content block space-y-4">
@@ -957,7 +956,9 @@
         <div class="flex justify-end gap-3 pt-6 border-t border-gray-200 mt-6">
             <a href="/"
                 class="bg-gray-100 text-gray-700 px-5 py-2.5 rounded-md hover:bg-gray-200 text-sm font-semibold">Batal</a>
-            <button type="submit"
+            <button type="button" id="unlock-product-save" hidden
+                class="text-sm text-indigo-700 underline">Buka kunci Simpan</button>
+            <button type="submit" id="save-product"
                 class="bg-indigo-600 text-white px-6 py-2.5 rounded-md hover:bg-indigo-700 text-sm font-semibold shadow-xs">Simpan
                 Semua Perubahan</button>
         </div>
@@ -973,6 +974,62 @@
     <i class="fa-solid fa-circle-exclamation text-white"></i>
     <span></span>
 </div>
+<script>
+    (() => {
+        const form = document.getElementById('edit-product-form');
+        const save = document.getElementById('save-product');
+        const recover = document.getElementById('unlock-product-save');
+        const label = save.textContent;
+        let recoveryTimer;
+        let pending = null;
+
+        function unlock() {
+            clearTimeout(recoveryTimer);
+            recover.hidden = true;
+            pending = null;
+            save.disabled = false;
+            save.textContent = label;
+            form.removeAttribute('aria-busy');
+        }
+
+        form.addEventListener('submit', event => {
+            if (pending || event.defaultPrevented || !validateFormulaForm() || !validateAllFiles()) {
+                event.preventDefault();
+                return;
+            }
+
+            pending = event;
+            save.disabled = true;
+            save.textContent = 'Sedang menyimpan…';
+            form.setAttribute('aria-busy', 'true');
+
+            // Beberapa browser tidak melaporkan pembatalan navigasi native.
+            // Jangan buka otomatis karena server mungkin masih memproses POST.
+            recoveryTimer = setTimeout(() => { recover.hidden = false; }, 15000);
+
+            // Listener lain masih bisa membatalkan submit saat bubbling.
+            setTimeout(() => {
+                if (pending === event && event.defaultPrevented) unlock();
+            }, 0);
+        });
+
+        recover.addEventListener('click', () => {
+            if (confirm('Periksa dulu di tab lain apakah perubahan sudah tersimpan. Jika proses masih berjalan, menyimpan lagi bisa mengirim data dua kali. Buka kunci Simpan?')) {
+                unlock();
+            }
+        });
+        window.addEventListener('pageshow', unlock);
+        // Navigasi POST native yang dihentikan pengguna bisa tetap di halaman ini.
+        window.navigation?.addEventListener('navigate', event => {
+            if (!pending || !event.formData || event.destination.url !== form.action) return;
+            const submission = pending;
+            event.signal.addEventListener('abort', () => {
+                if (pending === submission) unlock();
+            }, {once: true});
+        });
+    })();
+</script>
+
 <script>
 
     function validateFileSize(input) {
