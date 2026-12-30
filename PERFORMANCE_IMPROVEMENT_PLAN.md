@@ -1,6 +1,6 @@
 # Roadmap Improvement Performa dan Memori DIP Automation System
 
-**Status:** 1A dan 1B telah digabung melalui PR #150. Implementasi 2 lulus pengujian lokal.
+**Status:** 1A dan 1B telah digabung melalui PR #150. No. 2 telah digabung melalui PR #152. No. 3 lulus pengujian lokal.
 **Revisi:** 30 Desember 2026, setelah review PR #149  
 **Referensi kode:** main `5f56b6a` (PR #148), Python 3.15.3, FastAPI, Supabase.  
 **Target pembanding:** satu web process, batas container 512 MiB.
@@ -110,10 +110,12 @@ Referensi: [SDK Supabase v2.31.0 ClientOptions](https://github.com/supabase/supa
 **Usulan branch:** `fix/prevent-double-submit`  
 **Area:** `app/templates/edit_product.html`.
 
-- [ ] Pasang guard submit setelah form/file valid, cegah klik/Enter berulang, kunci tombol saja, tampilkan “Sedang menyimpan…” dan `aria-busy`. Payload, CSRF, validasi, redirect dan audit tetap sama.
-- [ ] Reset guard jika validasi gagal, retry/cancel yang tetap di halaman, dan navigasi kembali via pageshow/BFCache.
-- [ ] Uji klik/Enter ganda (satu POST), invalid form/retry, save normal dan halaman kembali.
-- [ ] Formula Bab II sudah diganti secara atomik oleh RPC `replace_product_formula` (migrasi 010 dan 020); tidak ada asumsi formula tersimpan setengah akibat concurrent submit. Tujuan guard adalah menghindari kerja/write berulang, bukan mengganti transaksi. RPC/semantik formula jangan diubah. Idempotensi backend hanya jika ditemukan kebutuhan terpisah.
+- [x] Pasang guard submit setelah form/file valid, cegah klik/Enter berulang, kunci tombol saja, tampilkan “Sedang menyimpan…” dan `aria-busy`. Payload, CSRF, validasi, redirect dan audit tetap sama.
+- [x] Reset guard jika validasi gagal, retry/cancel yang tetap di halaman, dan navigasi kembali via pageshow/BFCache.
+- [x] Uji klik/Enter ganda (satu POST), invalid form/retry, save normal dan halaman kembali.
+- [x] Formula Bab II sudah diganti secara atomik oleh RPC `replace_product_formula` (migrasi 010 dan 020); tidak ada asumsi formula tersimpan setengah akibat concurrent submit. Tujuan guard adalah menghindari kerja/write berulang, bukan mengganti transaksi. RPC/semantik formula jangan diubah. Idempotensi backend hanya jika ditemukan kebutuhan terpisah.
+
+**Verifikasi lokal** — `python scripts/verify_product_save.py` dengan Playwright dan Chromium, template edit dirender dengan data simulasi dan seluruh request dicegat. Klik ganda dan Enter ganda masing-masing menghasilkan satu POST. Kolom wajib, formula, file terlalu besar, pembatalan, coba ulang, payload dan navigasi kembali lulus. Jika browser tidak melaporkan pembatalan, opsi buka kunci manual muncul setelah 15 detik dengan konfirmasi. Periksa hasil di tab lain sebelum mencoba lagi karena server bisa tetap memproses POST sebelumnya.
 
 **DoD:** satu aksi UI menghasilkan satu submit; simpan valid tidak regresi. Tidak perlu membuktikan penghematan RAM besar untuk perubahan preventif.
 
@@ -227,7 +229,7 @@ Untuk fix preventif, cukup hasil test (satu submit, flag false, bound cache) dan
 - [ ] P1.1A Logging ringan + baseline historis
 - [ ] P1.1B Threadpool limiter (6 token awal, evaluasi)
 - [x] P1.2 Disposable client
-- [ ] P1.3 Save lock
+- [x] P1.3 Save lock
 - [ ] P1.4 Bounded cache
 - [ ] Review data dan putuskan prioritas P2 (percepat varian jika perlu)
 - [ ] P2.5 Variants
