@@ -1,96 +1,125 @@
 # Roadmap Improvement Performa dan Memori DIP Automation System
 
 **Status:** Rencana / belum diimplementasikan  
-**Tanggal:** 30 Desember 2026  
-**Baseline referensi:** main `5f56b6a` (PR #148), Python 3.15.3, FastAPI, Supabase.  
-**Target lingkungan pembanding:** satu web process dengan batas container 512 MiB.
+**Revisi:** 30 Desember 2026, setelah review PR #149  
+**Referensi kode:** main `5f56b6a` (PR #148), Python 3.15.3, FastAPI, Supabase.  
+**Target pembanding:** satu web process, batas container 512 MiB.
 
-## 1. Tujuan dan prinsip
+## 1. Tujuan dan dasar investigasi
 
-- Mengetahui pola penggunaan RAM sebelum mengubah perilaku aplikasi.
-- Mengurangi risiko out-of-memory (OOM), duplikasi request, serta alokasi besar yang berjalan bersamaan.
-- Mengukur efek setiap improvement secara terpisah, bukan menggabungkan beberapa perubahan sehingga kontribusinya tidak diketahui.
-- Menjaga hasil dokumen, formula, keamanan, akses pengguna, dan konsistensi data yang saat ini sudah berjalan.
-- Mulai dari perubahan yang kecil dan reversible. Tidak ada kewajiban mengerjakan fase lanjutan apabila data menunjukkan tidak diperlukan.
+- Mengetahui penggunaan RAM sebelum optimasi, mengurangi OOM, dan mempertahankan responsivitas serta kebenaran data.
+- Utamakan observability ringan dan pembatasan concurrency yang bisa dibalik. **Jangan menahan fix kecil hanya karena staging atau benchmark formal belum tersedia.**
+- Pisahkan PR/rollout bila praktis agar efek masing-masing perubahan dapat dibedakan; jangan me-revert PR #148 atau migrasinya tanpa bukti.
 
-### Dasar investigasi
+PR #148 mengubah sejumlah handler sinkron dari eksekusi blocking di event loop menjadi `run_in_threadpool` di `app/offload.py`. Ini meningkatkan responsivitas, tetapi memungkinkan lebih banyak pekerjaan blocking berjalan bersamaan. Default AnyIO documented adalah 40 token per event loop; app belum menetapkan limiter eksplisit untuk jalur tersebut. Ini membuat concurrency hipotesis prioritas tinggi, **bukan bukti root cause**. Sebagian route async/blocking lama dan pekerjaan di luar AnyIO tidak ikut limiter.
 
-OOM dilaporkan pada web service. Audit sumber kode menunjukkan beberapa kandidat yang *perlu dibuktikan*:
-
-- burst GET varian saat membuka edit produk, termasuk permintaan yang berjalan bersamaan;
-- pembacaan master bahan baku/batch beserta relasi dan serialisasi data ke template;
-- pembacaan beberapa PDF upload ke memori, serta pembuatan PDF, ZIP, dan XLSX;
-- potensi retensi resource pada Supabase client sementara dan cache session-expired tanpa batas;
-- submit formulir berulang saat operasi masih berlangsung.
-
-Hubungan waktu antara aktivitas aplikasi dan OOM **bukan bukti bahwa route tertentu adalah penyebab akhir**. Alokasi terakhir dapat tidak tercatat apabila proses dihentikan; grafik metrik dengan interval lebar bisa melewatkan peak. RSS yang tidak langsung turun juga belum membuktikan memory leak (allocator dan library native dapat menahan memori). Peningkatan concurrency dari offload handler pada PR #148 adalah hipotesis untuk diuji, bukan alasan untuk me-revert seluruh perubahan.
+Pada jendela event yang diperiksa sebelum rollout #148 (1–23 Desember 2026), tidak ditemukan event kegagalan/OOM; ada restart manual. Ini bukan bukti tidak pernah OOM di luar jendela tersebut. Korelasikan event dengan request timing, memory usage serta restart. Pengamatan kejadian sebelum/sesudah rollout dan burst request tidak membuktikan sebab; grafik interval satu menit bisa melewatkan spike. RSS yang tidak segera turun juga bukan bukti memory leak. Workload tersangka lain: prefetch banyak varian saat edit produk, buffer upload/generate dokumen, serialisasi master bahan baku, dan resource disposable/cache tanpa batas.
 
 ## 2. Urutan pekerjaan
 
-| No. | Fase | Improvement | Effort relatif | Hasil yang diharapkan |
+| No. | Fase | Improvement | Effort | Tujuan |
 |---|---|---|---|---|
-| 1 | P1 | Observability ringan dan baseline | Kecil | Penggunaan RAM sebelum/sesudah perubahan dapat dibandingkan |
-| 2 | P1 | Lock Save saat submit | Kecil | Mencegah request submit ganda dari UI |
-| 3 | P1 | Lifecycle Supabase client sementara | Kecil | Mencegah retensi session/timer/thread yang tidak dibutuhkan |
-| 4 | P1 | Cache session-expired yang terbatas | Kecil | Ukuran memori cache tetap terkendali |
-| 5 | P2 | Lazy-load varian, deduplikasi in-flight, batasi concurrency | Kecil–sedang | Mengurangi burst request dan alokasi bersamaan |
-| 6 | P2 | Validasi/upload PDF batch secara bertahap | Sedang | Mengurangi peak RAM dari buffer upload |
-| 7 | P3 | Backend pagination dan lazy detail bahan baku/batch | Sedang–besar | Konsumsi RAM halaman tidak tumbuh sebanding seluruh dataset |
-| 8 | P3 | Pipeline ZIP/PDF/XLSX hemat memori | Besar | Menekan peak RAM operasi dokumen |
-| 9 | P4 | Worker/antrean pekerjaan dokumen (opsional) | Besar | Mengisolasi workload berat dari web service |
+| 1A | P1 | Logging RAM ringan dan baseline praktis | Kecil | Melihat tren dan mengaitkan aktivitas endpoint |
+| 1B | P1 | Batasi token threadpool AnyIO (eksperimen prioritas) | Kecil | Mengurangi alokasi yang overlap, tanpa revert #148 |
+| 2 | P1 | Lifecycle Supabase client sementara | Kecil | Mencegah timer/session yang tak diperlukan |
+| 3 | P1 | Lock Save saat submit | Kecil | Mengurangi submit ganda dari UI |
+| 4 | P1 | Batas cache session-expired | Kecil | Mencegah pertumbuhan entry tanpa batas |
+| 5 | P2 | Lazy-load varian + dedup request | Kecil–sedang | Mengurangi burst di sumbernya |
+| 6 | P2 | Upload PDF batch secara bertahap | Sedang | Menurunkan peak buffer file |
+| 7 | P3 | Backend pagination + lazy detail | Sedang–besar | Skalabilitas bahan baku/batch |
+| 8 | P3 | Pipeline ZIP/PDF/XLSX hemat memori | Besar | Menurunkan peak dokumen |
+| 9 | P4 | Worker/antrean dokumen (opsional) | Besar | Isolasi workload apabila diperlukan |
 
-Semua item masih backlog; urutan dapat disesuaikan berdasarkan baseline dengan persetujuan pemilik repo. No. 1 harus selesai dan menghasilkan baseline yang dapat direproduksi sebelum no. 2–4 dikerjakan.
+**Eksekusi praktis:** logging (1A) → limiter (1B) → client login (2) → Save lock/cache (3–4). Jika limiter belum cukup, percepat no. 5 setelah menguji pola request. No. 1A dan 1B sebaiknya deploy terpisah jika memungkinkan agar delta dapat diamati; jika mendesak dan disetujui untuk satu rollout, catat kombinasi dan jangan mengatribusikan hasil ke salah satu bagian secara pasti.
 
-## 3. P1 — Pengukuran dan perubahan ringan
+## 3. P1 — Observability dan mitigasi ringan
 
-### 1. Observability dan baseline (prioritas pertama)
+### 1A. Logging RAM ringan dan baseline praktis
 
-**Usulan branch:** `perf/memory-observability`
+**Usulan branch:** `perf/memory-observability`  
+**Area:** `app/request_timing.py` (sudah mencatat route kanonis, status, durasi), startup `app/main.py`.
 
-- [ ] Rekam baseline kode sekarang tanpa perubahan menggunakan metrik platform (RAM/limit, CPU, restart/OOM, aktivitas request bila tersedia), lalu jalankan workload terkontrol di staging.
-- [ ] Tambahkan pengukuran RSS proses, penggunaan/limit memori container (jika tersedia), jumlah thread, request aktif dan durasi request. RSS tidak sama dengan penggunaan total container; jangan menjumlahkan delta request yang overlap atau menganggapnya alokasi route yang pasti.
-- [ ] Pengukuran production harus ringan: sampler periodik (usulan awal 30–60 detik), dan event ringkas start/end/error untuk route yang dicurigai; gunakan sampling/rate limit dan batas kardinalitas. Catat request ID acak, nama/pola route kanonis, method, status, durasi, jumlah request aktif dan RSS, tanpa URL mentah, query string, header auth, payload, file, username, email, atau data bisnis.
-- [ ] Mulai dari edit produk, API varian, halaman bahan baku, save/edit batch, export Qual-Quan, preview/generate PDF, dan ZIP. Event start/error berguna ketika request tidak pernah berhasil menyelesaikan event end.
-- [ ] Gunakan pengumpulan log platform; jangan menambah INSERT ke Supabase setiap request, cache metrik tanpa batas, request jaringan sinkron ke layanan monitoring, atau endpoint debug publik. Collector eksternal dapat menarik metrik platform secara terjadwal dengan credential terbatas di luar aplikasi; tidak ada provider baru yang wajib.
-- [ ] Pengukuran harus fail-open terhadap request bisnis, memiliki flag konfigurasi dan dapat dimatikan. Batasi volume dan masa retensi log; jangan log secret. Profiling mendalam (tracemalloc, heap/native profiling, sampler frekuensi tinggi) hanya di staging/lokal, aktif sementara dan berjangka.
-- [ ] Bandingkan observability OFF dan ON dalam workload identik. Usulan anggaran awal: kenaikan p95 latency <= 5% serta kenaikan peak memory <= 10 MiB pada run representatif; jika noise tidak memungkinkan kesimpulan, ulangi dan evaluasi sebelum rollout. Tidak ada target yang dinyatakan lulus tanpa data.
-- [ ] Setelah review, CI dan QA staging, ajukan rollout instrumentasi ringan secara terpisah untuk memperoleh baseline workload nyata; produksi hanya atas persetujuan eksplisit. Tidak menjalankan load test atau menulis fixture di produksi.
+- [ ] Ambil baseline historis dari Render Metrics + Events + request timing yang sudah tersedia, sebelum mengubah apa pun. Catat waktu, commit, limit, RAM idle/peak, OOM/restart; tidak perlu menunggu staging aktif.
+- [ ] Extend middleware yang ada, jangan duplikasi. Sampler RSS, memori container/limit bila tersedia, jumlah thread, request aktif dan (setelah limiter) borrowed tokens/tasks waiting. RSS tiap 30–60 detik sebagai awal; event ringkas untuk route terpilih di start/end/error, dengan rate limit dan kardinalitas terbatas. Catat ID korelasi acak, method, pola route, status/durasi yang tersedia; route mungkin belum resolved saat start, gunakan label aman. Jangan buffer body.
+- [ ] Utamakan edit produk, API varian, bahan baku, batch, NIES, Bab I–IV, ZIP dan export. RSS adalah memori seluruh proses, bukan alokasi milik satu request; bila overlap lihat active count dan timing.
+- [ ] Log ke stdout/collector platform. Jangan INSERT log per request ke DB atau melakukan panggilan jaringan blocking, menyimpan metrik tak terbatas, membuat endpoint debug publik, atau mencatat URL mentah/PII/payload/file/token. Flag enable/disable, batas volume, lifecycle sampler dan monitoring fail-open (kecuali guard keamanan asli).
+- [ ] Uji singkat lokal terisolasi (flag OFF/ON dan error sampler, request normal/failed/stream, log redact). Jika staging tersedia, smoke di staging; jika tidak, catat batas verifikasi dan ajukan rollout ringan terpisah setelah review, CI hijau, smoke lokal. Rollout produksi tetap atas persetujuan pemilik repo; observasi penggunaan normal saja.
+- [ ] Profiling mendalam (tracemalloc/heap/native profiling, sampling subdetik) hanya lokal/staging. Tidak mengaktifkannya terus-menerus di production.
 
-**DoD:** metrik/log dapat dikorelasikan, tidak memuat informasi pengguna/rahasia, error pada sampler tidak menghambat aplikasi, tidak ada pertumbuhan buffer monitoring, overhead terukur, dan tabel baseline B0 serta B1 di bagian 7 terisi. Jangan mulai no. 2 sebelum baseline ini direkam.
+**DoD:** ada baseline dari data yang tersedia dan log yang bisa dikorelasikan; tidak menghambat request bisnis, tidak bocor data, dan logging bisa dimatikan. Setelah rollout yang disetujui, ambil sampel produksi sebelum limiter jika memungkinkan. Tidak ada gate wajib dua baseline formal atau tiga run.
 
-### 2. Cegah double-submit Save
+### 1B. Mitigasi concurrency threadpool (eksperimen prioritas)
 
-**Usulan branch:** `fix/prevent-double-submit`  
-**Area:** `app/templates/edit_product.html`, lalu form lain hanya jika audit menunjukkan belum ada guard.
+**Usulan branch:** `perf/limit-threadpool-concurrency`  
+**Area:** `app/main.py` startup yang sudah memasang access-log filter dan document warmup; `app/offload.py`.
 
-- [ ] Pasang guard saat submit yang berlaku untuk klik cepat dan Enter. Jalankan validasi form/file dahulu; setelah valid, kunci tombol submit, berikan feedback “Sedang menyimpan…” dan status aksesibilitas.
-- [ ] Jangan menonaktifkan field yang dibutuhkan server atau mengubah payload, validasi, kontrak redirect, CSRF maupun audit.
-- [ ] Reset guard bila validasi gagal, submission dibatalkan/gagal bila tetap berada di halaman, dan saat kembali via BFCache/pageshow. Jalur submit yang sukses tetap terkunci sampai navigasi.
-- [ ] Uji klik ganda, Enter berulang, form invalid, retry dan navigasi kembali. Verifikasi satu POST/commit data untuk satu aksi serta payload/redirect yang identik dengan baseline. Guard UI preventif, bukan jaminan idempotensi backend.
+Mulai dengan **6 token** sebagai nilai percobaan, konfigurabel dan reversible. Contoh arah implementasi (bukan kode yang sudah berubah):
 
-**DoD:** tidak ada regresi simpan; request ganda dari UI tertahan; snapshot B2 terisi. Strategi idempotensi server (scope actor/tenant/operasi dan key, payload hash, lifecycle retry) baru dirancang jika diperlukan; bukan bagian perubahan ini.
+```python
+from anyio import to_thread
 
-### 3. Lifecycle client Supabase sementara
+# Di async startup/lifespan, sebelum melayani request:
+to_thread.current_default_thread_limiter().total_tokens = 6
+```
+
+- [ ] Gunakan konfigurasi integer positif terverifikasi, mis. `DIP_THREADPOOL_TOKENS`; bila tidak diset, pertahankan default runtime. Nilai 6 bukan hasil benchmark dan boleh disesuaikan setelah mengukur. Validasi config saat startup, log hanya jumlah token efektif. Jika berganti ke lifespan, jangan hilangkan startup yang sudah ada termasuk warmup, guard, dan quiet/access-token log filter. Pertimbangkan deklarasi AnyIO sebagai dependency langsung yang diuji di matriks repo jika app mengimpornya.
+- [ ] Limiter bawaan dipakai bersama oleh Starlette/FastAPI: offload handler, dependency sinkron, operasi file/upload/background sinkron, bukan khusus varian. Tidak membatasi semua jenis thread atau alokasi async. Jangan menambah limiter per handler yang menyebabkan peminjaman token ganda atau deadlock; jangan menahan lock/koneksi sambil menunggu operasi lain yang membutuhkan pool.
+- [ ] Ukur total/borrowed tokens, tasks waiting, active requests, peak RAM, durasi login/navigasi/edit/variants/upload/download dan error/timeout. Gunakan workload lokal atau staging kecil yang terdiri atas beberapa GET varian bersamaan serta operasi dokumen/health. Pastikan max aktivitas blocking dibatasi, request antre selesai, cancel/unhandled error tidak menghabiskan slot, dan operasi ringan tetap responsif; tidak ada uji beban production.
+- [ ] Review satu putaran test relevan dan CI; apabila staging off, smoke lokal terisolasi dengan konfigurasi sebanding sedapatnya. Jika hasil layak, ajukan deployment terpisah; amati penggunaan normal, antrean, latency dan OOM. Bandingkan dengan observasi sebelum perubahan. Bila ram lebih rendah namun request timeout/starvation atau respons lambat, naikkan cap bertahap atau revert konfigurasi; jika perlu, rancang limiter spesifik workload berat pada fase berikut.
+- [ ] Jangan mengurangi validasi/security, mengubah concurrency kontrak bisnis, menggeser satu operasi menjadi dua write, atau menganggap 6 token menjamin 512 MiB aman.
+
+**DoD:** cap efektif dan dapat dikembalikan, antrean/latency terukur, tidak ada regresi alur kritis. Keputusan lanjut/adjust/revert dicatat. Tidak perlu menunggu benchmark penuh P1 untuk memperbaiki client disposable berikutnya.
+
+Referensi teknis: [Starlette thread pool](https://starlette.dev/threadpool/), [AnyIO worker-thread limiter](https://anyio.readthedocs.io/en/stable/threads.html#adjusting-the-default-maximum-worker-thread-count).
+
+### 2. Lifecycle client Supabase sementara (login/password)
 
 **Usulan branch:** `fix/disposable-supabase-client`  
-**Area:** `app/main.py` (login), `app/profile_routes.py` (verifikasi password), `app/staging_guard.py`; gunakan pola yang sudah ada di `app/activate_routes.py` sebagai referensi.
+**Area:** `app/staging_guard.py::staging_client`; caller `app/main.py` (login), `app/profile_routes.py` (change password), **`app/admin_users_routes.py` (admin delete user)**. `app/activate_routes.py` sudah memakai opsi disposable.
 
-- [ ] Audit lifecycle client disposable dengan versi SDK yang dipin; bedakan client global dengan verifier yang dibuat per operasi.
-- [ ] Bila hanya digunakan untuk satu verifikasi/auth, nonaktifkan auto-refresh dan persistence session pada client sementara, pastikan resource HTTP/timer yang dimiliki dilepas melalui API SDK yang didukung termasuk jalur exception. Jangan mengubah perilaku shared client, logout pengguna, cookie, refresh browser, atau tenant guard.
-- [ ] Uji login sukses/gagal, rate-limit, profile missing/inactive, perubahan password dan retry; cek thread count/RSS sebelum, sesudah beberapa pengulangan, dan setelah idle. Gunakan fixture/mock auth untuk pengulangan terkontrol; jangan menabrak rate limit nyata atau menyentuh akun produksi.
+- [ ] Pusatkan opsi di helper `staging_client()`: pertahankan pemeriksaan target dan key, gunakan opsi baru untuk setiap client. Jangan mengubah shared singleton `app.database.supabase`.
+- [ ] Pada Supabase SDK yang dipin 2.31.0, `SyncClientOptions.replace()` memakai `new_value or self.old_value` untuk kedua flag boolean. Jika nilai sebelumnya `True`, `replace(...=False)` tidak benar-benar mematikannya. Gunakan konstruktor langsung seperti pola activation:
 
-**DoD:** auth tetap benar, tidak ada timer/resource disposable yang terus menumpuk pada uji berulang, B3 terisi; tidak mengklaim ini root cause tanpa bukti.
+```python
+from supabase.lib.client_options import SyncClientOptions
+
+# Setelah guard lolos dan konfigurasi valid:
+return create_client(
+    url, key,
+    options=SyncClientOptions(auto_refresh_token=False, persist_session=False),
+)
+```
+
+- [ ] Verifikasi opsi efektif pada pinned SDK (bukan hanya assert argument mock); disposable sign-in tidak membutuhkan timer auto-refresh/persist session. Login menggunakan access token dari hasil sign-in untuk cookie; tidak ditemukan penyimpanan refresh token di jalur login yang diperiksa. Tidak ada pekerjaan rotasi refresh token dalam scope. Pertahankan hasil sign-in, profile check, greeting, cookies/expiry, status akses akun dan admin action.
+- [ ] Client sementara dilepas setelah operasi selesai termasuk exception. SDK belum menyediakan public close API untuk keseluruhan client sebagaimana komentar di route password; jangan memanggil API internal, sign-out/revoke user, atau menutup shared HTTP client. Bila memilih explicit owned HTTP client/close, audit ownership dan API yang didukung sebagai perubahan terukur terpisah.
+- [ ] Uji login email/username sukses dan gagal, profil missing/pending/inactive, pergantian password benar/salah, staging guard fail-closed, dan admin delete melalui mock/fixture lokal terisolasi (jangan hapus akun production). Pastikan client admin tetap memiliki otorisasi yang benar; login tidak menggunakan ulang verifier sebagai service role. Uji timer/thread pada pengulangan disposable bila praktis, bukan load auth sungguhan.
+
+**DoD:** opsi benar-benar false, caller tetap berjalan, tidak muncul timer yang tidak perlu; catat verifikasi singkat. Perbaikan kecil tidak ditahan hanya karena B1 formal/staging remote belum ada.
+
+Referensi: [SDK Supabase v2.31.0 ClientOptions](https://github.com/supabase/supabase-py/blob/v2.31.0/src/supabase/src/supabase/lib/client_options.py).
+
+### 3. Cegah double-submit Save
+
+**Usulan branch:** `fix/prevent-double-submit`  
+**Area:** `app/templates/edit_product.html`.
+
+- [ ] Pasang guard submit setelah form/file valid, cegah klik/Enter berulang, kunci tombol saja, tampilkan “Sedang menyimpan…” dan `aria-busy`. Payload, CSRF, validasi, redirect dan audit tetap sama.
+- [ ] Reset guard jika validasi gagal, retry/cancel yang tetap di halaman, dan navigasi kembali via pageshow/BFCache.
+- [ ] Uji klik/Enter ganda (satu POST), invalid form/retry, save normal dan halaman kembali.
+- [ ] Formula Bab II sudah diganti secara atomik oleh RPC `replace_product_formula` (migrasi 010 dan 020); tidak ada asumsi formula tersimpan setengah akibat concurrent submit. Tujuan guard adalah menghindari kerja/write berulang, bukan mengganti transaksi. RPC/semantik formula jangan diubah. Idempotensi backend hanya jika ditemukan kebutuhan terpisah.
+
+**DoD:** satu aksi UI menghasilkan satu submit; simpan valid tidak regresi. Tidak perlu membuktikan penghematan RAM besar untuk perubahan preventif.
 
 ### 4. Batasi cache session-expired
 
 **Usulan branch:** `fix/bound-session-expired-cache`  
-**Area:** `app/main.py` (`_session_expired_last`).
+**Area:** `app/main.py::_session_expired_last`.
 
-- [ ] Pertahankan fungsi throttle log session-expired, tetapi gunakan TTL dengan penghapusan entry kedaluwarsa dan max size eksplisit; kebijakan eviksi deterministik dan aman terhadap concurrency.
-- [ ] Hindari cardinality tanpa batas dari path/raw input atau identifier tidak tepercaya. Gunakan label route yang terkontrol; bila perlu membedakan sesi, gunakan identifier non-PII yang terkontrol dan jangan menuliskannya ke log publik.
-- [ ] Uji TTL, max capacity, key berulang, request paralel dan tidak adanya perubahan status auth/redirect/rate limit.
+- [ ] Pertahankan throttle log, tambahkan TTL dengan eviksi entry kedaluwarsa dan max size deterministik (aman terhadap concurrency). Hindari label dari path mentah atau identifier tidak tepercaya; gunakan pola route yang terkontrol dan identifier non-PII bila perlu membedakan sesi.
+- [ ] Unit test TTL, cap dengan input unik berulang, key yang sama, eviction dan concurrency. Jangan ubah status auth/redirect/rate limit.
+- [ ] Dokumentasikan bound dan ukur pertumbuhan cache/threads/RSS bila relevan.
 
-**DoD:** batas cache dibuktikan dengan input unik berulang, throttle log dan auth tetap benar, B4 terisi. Ukur dampak memori; perbaikan preventif tetap mungkin berguna walaupun delta RAM kecil.
+**DoD:** cache tetap bounded dan perilaku session expired benar. Tidak perlu benchmark penuh sebagai gate untuk fix preventif.
 
 ## 4. P2 — Kurangi peak dari operasi yang sering bercampur
 
@@ -104,7 +133,7 @@ Semua item masih backlog; urutan dapat disesuaikan berdasarkan baseline dengan p
 - [ ] Bila pembatasan backend diperlukan, gunakan limiter terukur khusus workload berat; pastikan tidak menahan lock saat operasi I/O yang tidak perlu serta tidak memblokir event loop atau mengubah kontrak handler.
 - [ ] Ukur jumlah GET, peak RAM, durasi edit/render, error dan antrean; uji formula dengan bahan berulang, varian lama/default, bahan tanpa varian, ubah pilihan cepat dan error jaringan. Pertahankan ID variant, Decimal dan aturan pemilihan komponen.
 
-**DoD:** burst dan peak memory berkurang pada fixture yang ekuivalen, UI/formula tetap benar. B5 terisi.
+**DoD:** burst dan peak memory berkurang pada fixture yang ekuivalen, UI/formula tetap benar. hasil pengukuran singkat dicatat.
 
 ### 6. Upload PDF batch secara bertahap
 
@@ -115,7 +144,7 @@ Semua item masih backlog; urutan dapat disesuaikan berdasarkan baseline dengan p
 - [ ] Pertahankan limit, magic bytes, nama/metadata, backend supabase/dual/r2, semantik replace/delete, audit, serta konsistensi record dan object storage. Jangan mulai write jika validasi input gagal. Bersihkan resource/file temporary pada jalur gagal dan cancel; lakukan kompensasi/cleanup objek yatim sesuai kontrak yang ada.
 - [ ] Uji batch tanpa file, satu file, tiga PDF valid sintetis mendekati batas ukuran, PDF invalid/kosong/oversize, failure storage di tengah proses, retry dan replace. Verifikasi file yang tersimpan dan dapat dibaca sama dengan fixture, tanpa mengubah file/dokumen lain.
 
-**DoD:** peak lebih rendah dibanding baseline upload, dokumen/DB/audit konsisten, tidak ada file temporary tersisa setelah selesai/error, B6 terisi.
+**DoD:** peak lebih rendah dibanding baseline upload, dokumen/DB/audit konsisten, tidak ada file temporary tersisa setelah selesai/error, hasil pengukuran singkat dicatat.
 
 ## 5. P3 — Skalabilitas dataset dan pipeline dokumen
 
@@ -129,7 +158,7 @@ Semua item masih backlog; urutan dapat disesuaikan berdasarkan baseline dengan p
 - [ ] Usage count = produk unik, ED, summary status, dan pencarian harus akurat pada seluruh cakupan data yang diizinkan, bukan hanya halaman saat ini. Pertahankan company/tenant, row access, pemilihan batch terbaru dan kesimpulan, filter dokumen, dan data legacy.
 - [ ] Uji navigasi antarhalaman, filter lintas halaman, halaman kosong, sort stabil, penambahan/edit/hapus dengan page aktif, modal dan akses admin/non-admin. Bandingkan dataset sintetis ukuran saat ini dan pertumbuhan 2x/5x; catat ukuran JSON/HTML, query, latency, dan peak RAM.
 
-**DoD:** halaman tidak memuat detail keseluruhan master secara default; hasil filter/agregasi dan fungsi modal sama; memori saat dataset tumbuh terkendali. B7 terisi.
+**DoD:** halaman tidak memuat detail keseluruhan master secara default; hasil filter/agregasi dan fungsi modal sama; memori saat dataset tumbuh terkendali. hasil pengukuran singkat dicatat.
 
 ### 8. Pipeline ZIP/PDF/XLSX
 
@@ -141,7 +170,7 @@ Semua item masih backlog; urutan dapat disesuaikan berdasarkan baseline dengan p
 - [ ] Optimasi ZIP bahan/admin, preview dan ekspor lain hanya jika profiling mengidentifikasi manfaat. Hindari asumsi streaming HTTP berarti generator tidak lagi menahan seluruh dokumen.
 - [ ] Uji nama/order file ZIP, keberadaan dokumen wajib dan PERHATIAN bila berlaku, page count/teks/marker PDF, formula/kolom/styles XLSX, multi-company, kegagalan fetch, retry dan cleanup. Bandingkan isi secara semantik (byte-identik jika output memang deterministik) dengan fixture baseline. Test download selesai dan disconnect.
 
-**DoD:** tidak ada regresi artefak; penurunan peak terbukti, disk/temp files terkontrol, B8 terisi.
+**DoD:** tidak ada regresi artefak; penurunan peak terbukti, disk/temp files terkontrol, hasil pengukuran singkat dicatat.
 
 ## 6. P4 — Worker/antrean (opsional, bukan komitmen)
 
@@ -153,66 +182,49 @@ Hanya lanjut jika P1–P3 masih menunjukkan bahwa pekerjaan dokumen berat menyeb
 - [ ] Jika disetujui: job ID idempotent, status/progress, retry/backoff/timeout, batas queue dan concurrency, ownership/tenant check, otorisasi unduh, retention/cleanup, safe fetch, serta failure/cancel/recovery. Web service tidak memegang hasil besar; pertahankan alur UI yang jelas.
 - [ ] Uji isolasi, job overlap, retry tanpa duplikasi, restart worker, error storage, job tidak sah, pembersihan dan kompatibilitas UX. Ukur RAM total seluruh service, waktu selesai dan biaya; jangan menyebut RAM web turun apabila total beban justru memburuk tanpa mengukur.
 
-**DoD:** keputusan go/no-go terdokumentasi; jika dibangun, B9 terisi dan pengguna menyetujui konsekuensi infrastruktur. Default: tidak dijalankan.
+**DoD:** keputusan go/no-go terdokumentasi; jika dibangun, hasil pengukuran singkat dicatat dan pengguna menyetujui konsekuensi infrastruktur. Default: tidak dijalankan.
 
-## 7. Protokol baseline dan benchmark
 
-### Workload terkontrol (staging saja)
+## 7. Pengukuran yang realistis untuk developer tunggal
 
-- Gunakan commit baseline yang dipin, versi Python/dependency/start command/warmup yang sama, satu process, container 512 MiB, dataset sintetis identik dan backend storage staging terisolasi. Di Windows/lokal tanpa cgroup, lakukan reproduksi setara Linux container untuk hasil limit yang comparable; jangan memakai env produksi. Ikuti launcher dan guard `AGENTS.md`, termasuk pemisahan bucket `-stg`.
-- Rekam cold start, warm idle (mis. 5 menit), single operation, operasi berulang dan idle sesudahnya (mis. 5 menit). Lakukan pengulangan terukur (minimal tiga run untuk benchmark yang relevan), bukan mengulang E2E penuh tanpa alasan. Reset container/fixture untuk perbandingan cold/warm yang sama. Catat interval sampling, konfigurasi concurrency, ukuran file/dataset, versi, timestamp dan variabilitas.
-- Workload A: login/verifikasi disposable lewat fixture/mock yang terkendali dan cache session-expired.
-- B: buka edit produk dengan banyak formula/baris berulang; simpan, buka kembali, ubah varian; double-submit Save melalui UI; hitung request varian dan POST.
-- C: buka daftar bahan baku/batch berulang, cari/filter/detail, tambah batch dengan dan tanpa file sintetis.
-- D: preview/generate Bab I–IV, ZIP Bab II & ZIP dokumen bahan baku, export Qual-Quan (uji satu per satu).
-- E: overlap B/C/D pada concurrency bertahap yang realistis setelah single-operation lulus. Hentikan load jika pemakaian mendekati limit (mis. >= 90% selama 5 sampel berurutan atau lebih cepat bila tren naik tajam/error); catat peak dan apakah testing terhenti. Jangan sengaja menyebabkan restart produksi.
-- Untuk debugging di staging, gunakan interval sampel cukup rapat untuk peak (mis. 0.25–1 detik sementara) dan cgroup peak bila tersedia; profiling/tracemalloc hanya sesi khusus karena mengubah overhead. Jangan membandingkan run dengan profiler ON vs OFF sebagai efek optimasi.
+### Baseline / perbandingan minimum
 
-### Metrik wajib dan format pencatatan
+- **Sekarang:** pakai grafik Render dan log sebelum perubahan (commit/kapan/RAM/limit/restart serta aktivitas yang relevan). Tidak memerlukan staging remote atau rangkaian eksperimen panjang terlebih dahulu.
+- **Setiap PR:** targeted unit/smoke/test UI satu putaran dengan fixture sintetis, CI quality matrix, catat apa yang berjalan dan apa yang belum dapat diverifikasi. Bila staging tersedia, tes melalui launcher resmi, guard dan bucket terisolasi. Jika tidak, gunakan lokal/CI dengan dependency yang sama; jelaskan perbedaan OS/limit. Jangan menjalankan server development dengan env produksi.
+- **Setiap rollout yang disetujui:** observasi natural traffic, idealnya sebelum/sesudah per aktivitas serupa. Ambil snapshot satu kali jika memadai; ulangi hanya jika noise/kondisi berubah atau dibutuhkan untuk membuktikan hasil. Catat perbedaan volume, uptime, warmup, commit dan konfigurasi. Delta dua kondisi yang berbeda bukan estimasi kausal. Jangan menunggu sampel perfect untuk mitigasi kecil yang sudah lolos test; jika hasil belum jelas, catat inconclusive. Tidak ada kewajiban mengisi B0–B9 atau tiga repetisi tiap fix.
+- Jika perlu reproduksi concurrency/peak: lokal/staging dengan runtime/deps setara dan limit 512 MiB jika bisa; run terarah (single → overlap, gunakan fixture yang sama), monitor berhenti bila mendekati limit/error. Gunakan sampling lebih rapat sementara hanya di lingkungan aman. Tidak melakukan load test production.
+- Minimum: RAM idle/peak/post-idle jika tersedia, jumlah restart/OOM, waktu request dan error (p95 bila cukup sampel). Tambahkan indikator spesifik: queue/token menunggu untuk limiter; jumlah GET/POST untuk variants/save lock; timer/thread/cache size untuk client/cache; peak memori/ukuran output untuk PDF/ZIP/XLSX. MiB = bytes/1,048,576; pisahkan RSS dari total container.
+- Target operasional awal (bukan syarat palsu): headroom nyaman, tidak OOM pada workload yang diuji, antrean dan latency dapat diterima; usulan peak <= 80% limit jika realistis. Jika peak tinggi/error/latency memburuk, tentukan mitigasi berikutnya. OOM baru atau >90% lima sampel satu menit menjadi perhatian, tetapi OOM dapat terjadi tanpa grafik mencapai ambang.
 
-RSS (MiB), memory container/limit dan peak (MiB), thread count, request aktif maksimum, jumlah request per operasi, p50/p95 latency, error/status, restart/OOM, ukuran artefak/HTML/payload untuk skenario relevan. Catat cold, warm, peak, post-idle; delta peak terhadap run pembanding dan baseline B1. Bila tidak terukur, tulis N/A beserta alasan; jangan isi angka nol fiktif.
+Format cukup satu catatan ringkas per perubahan atau tabel berikut, tanpa kolom wajib yang tidak relevan:
 
-| Snapshot | Perubahan | Commit / workload / run | Warm RSS | Peak container | Post-idle RSS | Threads / req aktif | p95 / error / OOM | Delta peak vs sebelumnya / B1 |
-|---|---|---|---|---|---|---|---|---|
-| B0 | Before observability (OFF) | — | — | — | — | — | — | — |
-| B1 | Observability ON (baseline resmi sebelum optimasi) | — | — | — | — | — | — | — |
-| B2 | Save lock | — | — | — | — | — | — | — |
-| B3 | Client lifecycle | — | — | — | — | — | — | — |
-| B4 | Bounded cache | — | — | — | — | — | — | — |
-| B5 | Variants | — | — | — | — | — | — | — |
-| B6 | PDF batch upload | — | — | — | — | — | — | — |
-| B7 | Pagination | — | — | — | — | — | — | — |
-| B8 | Dokumen | — | — | — | — | — | — | — |
-| B9 | Worker (jika diperlukan) | — | — | — | — | — | — | — |
+| Perubahan / SHA | Kondisi dan periode | Sebelum → sesudah (RAM/limit, peak) | Restart/error, latency atau indikator terkait | Keputusan |
+|---|---|---|---|---|
+| Baseline kode sekarang | Render, penggunaan normal | Belum diisi | Belum diisi | Titik awal |
+| Logging | OFF → ON | Belum diisi | Belum diisi | |
+| Limiter | default → 6 token (uji) | Belum diisi | Belum diisi | |
+| Berikutnya | Tambahkan saat dikerjakan | — | — | |
 
-Buat tabel per workload (jangan mencampur dataset/operasi yang berbeda). Delta = peak sesudah minus peak sebelum; negatif berarti lebih hemat. B0 vs B1 mengukur overhead observability; optimasi dibandingkan dengan B1 dan snapshot sebelumnya, semua dengan konfigurasi pengukuran sama. Untuk perubahan preventif, metrik keberhasilan utama dapat berupa request duplikat/thread/cache, bukan target penurunan RAM yang dipaksakan.
+Untuk fix preventif, cukup hasil test (satu submit, flag false, bound cache) dan observasi bila tersedia. Jangan mengarang angka atau mengklaim tidak ada leak hanya karena satu run lulus.
 
-### Gate tiap PR implementasi
+## 8. Release gate, privacy dan batas pekerjaan
 
-- [ ] Baseline dan hasil sesudah tersedia untuk skenario terdampak, termasuk batas sampling; bila tidak comparable, tandai inconclusive.
-- [ ] Static checks, pure-local regression, CI quality matrix serta satu putaran E2E staging yang relevan melalui entry point resmi; dokumentasikan command, hasil aktual, dan bagian yang belum diuji. Bukan klaim semua E2E lulus jika hanya subset yang dijalankan.
-- [ ] Tidak ada regresi akses, formula, dokumen, audit, redirect, status, keamanan CSRF/SSRF, tenant, atau storage. Test fixture dibersihkan.
-- [ ] Target operasional awal: tidak ada OOM pada workload representatif yang diuji, peak container idealnya <= 80% limit (sekitar 410 MiB), p95 latency tidak memburuk secara material. Ini target headroom, bukan jaminan produksi. Bila peak masih tinggi, ukur penyebab berikutnya dan catat keputusan.
-- [ ] Satu PR per improvement (atau pecah sub-PR), review bukti sebelum lanjut. Jika regresi, perbaiki atau revert perubahan terkait saja. Tidak membatalkan migrasi atau PR #148 secara menyeluruh tanpa bukti dan rencana yang disetujui.
-
-## 8. Rollout, keamanan, dan batas pekerjaan
-
-- PR planning ini hanya dokumentasi. Tidak menjalankan aplikasi, membuat/mengubah resource, mengubah konfigurasi Render/Supabase, migrasi, merge, deploy, atau mengaktifkan kembali staging.
-- Implementasi, staging yang membutuhkan provisioning, rollout production dan setiap migrasi mengikuti `AGENTS.md`; minta persetujuan eksplisit pemilik repo untuk tindakan yang menyentuh produksi. Jangan melakukan stress test di produksi.
-- Sesudah rollout yang disetujui, amati RAM/limit, jumlah restart dan error pada penggunaan normal. Usulan alert: OOM baru atau >90% selama lima sampel satu menit berturut-turut. Alert bukan aksi restart otomatis. Bandingkan workload setara; traffic production bervariasi sehingga korelasi bukan eksperimen terkontrol.
-- Rollback instrumentasi lewat flag dan rollout kode lewat prosedur release yang disetujui; verifikasi kompatibilitas skema sebelum rollback code. Upgrade kapasitas Render dapat menjadi mitigasi terpisah bila gangguan berulang, dengan biaya dan persetujuan pemilik repo; bukan pengganti investigasi.
-- Repo publik: hanya hasil sintetis atau agregat non-sensitif yang boleh didokumentasikan. Jangan commit data pengguna/bisnis, catatan aktivitas produksi, dump, identifier proyek/account internal, raw logs, signed URL, credential, env, atau file klien.
+- Planning PR ini **dokumentasi saja**. Belum mengaktifkan staging, mengubah kode, konfigurasi, data, resource, merge, deploy, atau migrasi.
+- Untuk implementasi gunakan branch/PR terpisah, static checks, regression relevan, CI quality hijau, review; rollout production hanya atas persetujuan pemilik repo. Untuk perubahan P1 yang kecil dan reversible, staging remote yang tidak tersedia bukan blocker absolut: catat keterbatasan dan minta persetujuan rollout bertahap setelah test lokal/CI. Untuk refactor berisiko, upload dan data/migrasi, tetap ikuti staging gate dan `AGENTS.md`; jangan bypass staging guard atau aturan migrasi.
+- Smoke produksi setelah rollout hanya penggunaan normal/read-only yang diizinkan, tanpa data uji, load atau perubahan riil yang tidak diminta. Pantau memory, antrean, error dan restart. Jika regresi: matikan logging/restore limiter melalui prosedur konfigurasi yang disetujui atau rollback code terkait setelah memeriksa kompatibilitas skema; jangan membatalkan PR #148/migrasi secara menyeluruh.
+- Upgrade kapasitas Render dapat menjadi mitigasi alternatif jika OOM berulang dan biaya disetujui, bukan pengganti diagnosis.
+- Repo publik: dokumentasikan hanya hasil sintetis/non-sensitif. Jangan commit data/identifier pengguna/bisnis, raw logs, catatan aktivitas produksi, dump, internal project/account ID, signed URLs, credential/env atau file klien.
 
 ## 9. Checklist progres
 
-- [ ] P1.1 — Observability & baseline B0/B1
-- [ ] P1.2 — Save lock & B2
-- [ ] P1.3 — Client lifecycle & B3
-- [ ] P1.4 — Cache bound & B4
-- [ ] Review hasil P1 dan tentukan scope P2
-- [ ] P2.5 — Varian & B5
-- [ ] P2.6 — Upload & B6
-- [ ] Review hasil P2 dan tentukan scope P3
-- [ ] P3.7 — Pagination & B7
-- [ ] P3.8 — Dokumen & B8
-- [ ] Keputusan go/no-go P4.9 berdasarkan hasil pengukuran dan biaya
+- [ ] P1.1A Logging ringan + baseline historis
+- [ ] P1.1B Threadpool limiter (6 token awal, evaluasi)
+- [ ] P1.2 Disposable client
+- [ ] P1.3 Save lock
+- [ ] P1.4 Bounded cache
+- [ ] Review data dan putuskan prioritas P2 (percepat varian jika perlu)
+- [ ] P2.5 Variants
+- [ ] P2.6 Batch upload
+- [ ] P3.7 Pagination
+- [ ] P3.8 Dokumen
+- [ ] Go/no-go P4.9 Worker berdasarkan bukti dan biaya
