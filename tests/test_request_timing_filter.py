@@ -143,6 +143,131 @@ def test_unknown_setting_keeps_logs_enabled():
     assert "server-timing" in headers
 
 
+async def _check_metrics():
+    from app.runtime_metrics import RuntimeMetrics
+
+    metrics = RuntimeMetrics()
+    with patch.dict(os.environ, DIP_MEMORY_LOG="0"):
+        metrics.start()
+        assert metrics.task is None
+
+    async def fail(scope, receive, send):
+        assert metrics.active == 1
+        raise scope["error"]
+
+    scope = dict(type="http", path="/raw-materials/private/variants", method="GET",
+                 query_string=b"secret", error=RuntimeError)
+    middleware = RequestTimingMiddleware(fail, metrics)
+    with patch.dict(os.environ, DIP_MEMORY_LOG="1", REQUEST_TIMING_LOG="1"), \
+            patch("builtins.print") as output, patch("app.request_timing.logger.info") as log:
+        metrics.start()
+        task = metrics.task
+        metrics.start()
+        assert task is metrics.task
+        await asyncio.sleep(0)
+        assert output.call_count == 1
+        for field in ("rss_mib", "threads", "active_requests", "borrowed_tokens", "total_tokens", "tasks_waiting"):
+            assert field + "=" in output.call_args.args[0]
+        for error in (RuntimeError, asyncio.CancelledError):
+            log.reset_mock()
+            scope["error"] = error
+            try:
+                await middleware(scope, None, None)
+            except error:
+                pass
+            else:
+                raise AssertionError("Exception swallowed")
+            assert metrics.active == 0
+            start, end = [call.args[0] % call.args[1:] for call in log.call_args_list]
+            assert "event=START" in start and "event=END" in end
+            assert "private" not in start + end and "secret" not in start + end
+            assert re.search(r"request_id=[a-f0-9]{32}", start).group() in end
+        async def success(scope, receive, send):
+            assert metrics.active == 1
+
+        routes = [
+            ("GET", f"bab{i}/preview") for i in range(1, 5)
+        ] + [
+            ("GET", "finished-spec/preview"),
+            ("POST", "batch-coding/generate"),
+            ("POST", "monitoring-efek-samping/generate"),
+            ("POST", "lampiran"),
+        ]
+        for method, path in routes:
+            log.reset_mock()
+            scope.update(method=method, path=f"/products/private/{path}")
+            with patch("app.request_timing.psutil.Process") as process:
+                process.return_value.memory_info.side_effect = [
+                    SimpleNamespace(rss=mib * 2**20) for mib in (120.25, 137.75)
+                ]
+                await RequestTimingMiddleware(success, metrics)(scope, None, None)
+            start, end = [call.args[0] % call.args[1:] for call in log.call_args_list]
+            assert f"bucket={path.split('/')[-1]}" in start
+            assert "rss_mib=120.2" in start and "rss_mib=137.8" in end
+            assert "private" not in start + end
+
+        log.reset_mock()
+        with patch("app.request_timing.psutil.Process", side_effect=OSError):
+            await RequestTimingMiddleware(success, metrics)(scope, None, None)
+        assert log.call_count == 2
+        assert all("rss_mib=None" in call.args[0] % call.args[1:] for call in log.call_args_list)
+
+        log.side_effect = OSError
+        await RequestTimingMiddleware(success, metrics)(scope, None, None)
+        assert metrics.active == 0
+        await metrics.stop()
+        assert task.done() and metrics.task is None
+
+
+async def _check_pool():
+    import threading
+    from anyio import to_thread
+    from app.offload import offload_blocking
+    from app.runtime_metrics import configure_threadpool
+
+    limiter = to_thread.current_default_thread_limiter()
+    original = limiter.total_tokens
+    with patch.dict(os.environ):
+        os.environ.pop("DIP_THREADPOOL_TOKENS", None)
+        configure_threadpool()
+        assert limiter.total_tokens == original
+        for bad in ("", "0", "-1", "1.5", "abc"):
+            os.environ["DIP_THREADPOOL_TOKENS"] = bad
+            try:
+                configure_threadpool()
+            except ValueError:
+                continue
+            raise AssertionError("Invalid cap accepted")
+        os.environ["DIP_THREADPOOL_TOKENS"] = "6"
+        configure_threadpool()
+
+    release = threading.Event()
+
+    @offload_blocking
+    def blocking():
+        assert release.wait(5)
+
+    jobs = [asyncio.create_task(blocking()) for _ in range(9)]
+    try:
+        async with asyncio.timeout(3):
+            while limiter.statistics().tasks_waiting != 3:
+                await asyncio.sleep(0.001)
+        assert limiter.borrowed_tokens == 6
+        jobs[-1].cancel()
+        await asyncio.sleep(0)
+    finally:
+        release.set()
+        results = await asyncio.gather(*jobs, return_exceptions=True)
+        limiter.total_tokens = original
+    assert results[:-1] == [None] * 8 and isinstance(results[-1], asyncio.CancelledError)
+    assert limiter.borrowed_tokens == limiter.statistics().tasks_waiting == 0
+
+
+def test_runtime_metrics_and_pool():
+    asyncio.run(_check_metrics())
+    asyncio.run(_check_pool())
+
+
 if __name__ == "__main__":
     test_health_and_static_fast_success_skip_logs_and_keep_server_timing()
     test_health_and_static_errors_are_logged()
@@ -151,4 +276,5 @@ if __name__ == "__main__":
     test_other_route_logs_existing_format_by_default()
     test_false_setting_disables_logs_but_keeps_server_timing()
     test_unknown_setting_keeps_logs_enabled()
+    test_runtime_metrics_and_pool()
     print("All request timing filter tests passed.")
