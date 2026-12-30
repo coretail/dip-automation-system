@@ -28,6 +28,7 @@ from app.database import supabase
 from app.flash_cookie import clean_visible_text, decode_flash_value, set_flash_cookie
 from app.object_store import parse_storage_url as _parse_storage_url
 from app.request_timing import RequestTimingMiddleware
+from app.runtime_metrics import RuntimeMetrics, configure_threadpool
 
 
 def _apply_company_specific_docs(rm: dict, perusahaan: str) -> dict:
@@ -504,7 +505,8 @@ class SecurityHeadersMiddleware:
 # Guard DULU, SecurityHeaders SESUDAH → SecurityHeaders membungkus guard,
 # jadi respons 403 dari guard tetap mendapat security headers.
 app.add_middleware(CsrfGuardMiddleware)
-app.add_middleware(RequestTimingMiddleware)
+_metrics = RuntimeMetrics()
+app.add_middleware(RequestTimingMiddleware, metrics=_metrics)
 app.add_middleware(SecurityHeadersMiddleware)
 
 # Rate limiter (proteksi brute-force di /login, dibatasi per-IP)
@@ -610,11 +612,19 @@ _install_quiet_access_log()
 
 @app.on_event("startup")
 async def _on_startup_quiet_access_log():
+    configure_threadpool()
     # Uvicorn kadang configure logging setelah app di-import; pasang ulang di startup.
     _install_quiet_access_log()
     from app.lazy_import_warmup import start_document_import_warmup
 
     start_document_import_warmup()
+    _metrics.start()
+
+
+@app.on_event("shutdown")
+async def _stop_metrics():
+    await _metrics.stop()
+
 
 @app.exception_handler(RateLimitExceeded)
 async def rate_limit_handler(request: Request, exc: RateLimitExceeded):

@@ -1,5 +1,7 @@
 """Measure HTTP requests without buffering or logging request data."""
 
+from contextlib import suppress
+from uuid import uuid4
 import logging
 import os
 from time import perf_counter
@@ -12,8 +14,19 @@ logger = logging.getLogger("uvicorn.error.timing")
 _QUIET_SLOW_MS = 1000.0
 
 
+def _bucket(path):
+    if path == "/health" or path.startswith("/static/"):
+        return None
+    parts = path.rstrip("/").split("/")
+    for name in ("download-zip", "zip", "export-xlsx", "download", "pdf", "variants", "edit", "nies", "raw-materials"):
+        if name in parts:
+            return name
+    return None
+
+
 class RequestTimingMiddleware:
-    def __init__(self, app):
+    def __init__(self, app, metrics=None):
+        self.metrics = metrics
         self.app = app
 
     async def __call__(self, scope, receive, send):
@@ -32,17 +45,34 @@ class RequestTimingMiddleware:
                 MutableHeaders(scope=message).append("Server-Timing", f"app;dur={elapsed_ms:.2f}")
             await send(message)
 
+        path = scope.get("path", "")
+        enabled = os.getenv("REQUEST_TIMING_LOG", "1").strip().lower() not in {"0", "false"}
+        method = scope.get("method")
+        if method not in {"GET", "POST", "PUT", "DELETE", "PATCH", "HEAD", "OPTIONS"}:
+            method = "OTHER"
+        request_id = None
+        if self.metrics is not None:
+            self.metrics.active += 1
         try:
+            if enabled and self.metrics is not None and self.metrics.task is not None:
+                with suppress(Exception):
+                    bucket = _bucket(path)
+                    if bucket:
+                        request_id = uuid4().hex
+                        logger.info("request_timing event=START request_id=%s method=%s bucket=%s",
+                                    request_id, method, bucket)
             await self.app(scope, receive, send_timed)
         finally:
-            path = scope.get("path", "")
+            if self.metrics is not None:
+                self.metrics.active -= 1
             elapsed_ms = (perf_counter() - started) * 1000
-            log_enabled = os.getenv("REQUEST_TIMING_LOG", "1").strip().lower() not in {"0", "false"}
             quiet_path = path == "/health" or path.startswith("/static/")
             routine_ok = quiet_path and status is not None and status < 400 and elapsed_ms <= _QUIET_SLOW_MS
-            if log_enabled and not routine_ok:
-                route = getattr(scope.get("route"), "path", "unmatched")
-                logger.info(
-                    "request_timing method=%s route=%s status=%s duration_ms=%.2f",
-                    scope["method"], route, status, elapsed_ms,
-                )
+            if enabled and not routine_ok:
+                with suppress(Exception):
+                    route = getattr(scope.get("route"), "path", "unmatched")
+                    suffix = f" event=END request_id={request_id}" if request_id else ""
+                    logger.info(
+                        "request_timing method=%s route=%s status=%s duration_ms=%.2f%s",
+                        method, route, status, elapsed_ms, suffix,
+                    )

@@ -1,6 +1,6 @@
 # Roadmap Improvement Performa dan Memori DIP Automation System
 
-**Status:** Rencana / belum diimplementasikan  
+**Status:** 1A dan 1B tersedia di branch lokal, belum di-deploy.
 **Revisi:** 30 Desember 2026, setelah review PR #149  
 **Referensi kode:** main `5f56b6a` (PR #148), Python 3.15.3, FastAPI, Supabase.  
 **Target pembanding:** satu web process, batas container 512 MiB.
@@ -34,14 +34,21 @@ Pada jendela event yang diperiksa sebelum rollout #148 (1–23 Desember 2026), t
 
 ## 3. P1 — Observability dan mitigasi ringan
 
+### Catatan implementasi dan baseline 1A–1B
+
+- Render produksi, commit `5f56b6a`, 29 Des 06.30 sampai 30 Des 06.30 UTC 2026. Maksimum teramati 506,7 MiB dari 512 MiB pada 02.45 UTC (interval 5 menit). Events mencatat dua OOM pada 02.48 dan 04.48 UTC, masing-masing kembali tersedia sekitar 18 detik kemudian. Durasi maksimum dalam sampel log timing 02.43–02.49 (10 baris) dan 04.43–04.49 (100 baris terakhir) masing-masing 943 dan 1779 ms. Request yang terputus sebelum END bisa luput. Penyebab belum diketahui.
+- Aktifkan 1A dengan `DIP_MEMORY_LOG=1` saat startup. Default mati. Sampel stdout langsung lalu setiap 30 detik mengukur proses. Untuk limit dan penggunaan container tetap gunakan Render. START hanya untuk kelompok path terpilih, END menyertakan ID yang sama. `REQUEST_TIMING_LOG=0` menonaktifkan keduanya tanpa mematikan sampler atau Server-Timing.
+- Uji 1B terpisah dengan `DIP_THREADPOOL_TOKENS=6`. Hapus variabel lalu restart untuk kembali ke default. Nilai kosong atau selain integer positif menggagalkan startup. Perhatikan antrean auth dan latency bersama RSS.
+- Smoke ASGI lokal Python 3.12, warmup dimock, 9 GET varian simulasi (blocking 150 ms) disusul health asli dan GET dokumen simulasi. Default 40 memberi 9 slot terpakai dan 0 antre, cap 6 memberi 6 terpakai dan 3 antre. Semua 200, health <3 ms, dokumen 156 vs 273 ms. Ini satu putaran sintetis tanpa DB dan render dokumen. Belum membuktikan penghematan RAM. Pertahankan default sampai rollout eksperimen disetujui dan alur riil diukur.
+
 ### 1A. Logging RAM ringan dan baseline praktis
 
 **Usulan branch:** `perf/memory-observability`  
 **Area:** `app/request_timing.py` dan startup `app/main.py`.
 
 - [ ] Ambil baseline historis dari Render Metrics/Events/request timing yang sudah ada (commit, waktu, RAM/limit, restart). Tidak perlu menunggu staging aktif.
-- [ ] **MVP 1: satu sampler periodik** (awal 30–60 detik) menulis satu baris ke stdout: timestamp, RSS MiB, jumlah thread, jumlah request aktif, borrowed/total token AnyIO. Baca usage/limit container dari Render, bukan menambah collector eksternal. Counter aktif naik/turun sekali per request termasuk error/cancel; sampler dimulai sekali di startup, berhenti di shutdown. Untuk 1B, `tasks_waiting` kecil dan berguna untuk evaluasi antrean; tambah di tahap limiter bila belum tersedia.
-- [ ] **MVP 2: tambah event START di `RequestTimingMiddleware`** (existing END di finally tetap dipakai; sertakan ID request acak yang sama di START/END). Utamakan route edit/variants/raw materials/NIES/PDF/ZIP/XLSX, gunakan nama route jika tersedia atau bucket path allowlist yang stabil jika routing belum resolved; tidak mencatat path mentah, query, payload, token, PII atau file. Jangan log start health/static rutin atau tambah volume log tanpa batas.
+- [x] **MVP 1: satu sampler periodik** (awal 30–60 detik) menulis satu baris ke stdout: timestamp, RSS MiB, jumlah thread, jumlah request aktif, borrowed/total token AnyIO. Baca usage/limit container dari Render, bukan menambah collector eksternal. Counter aktif naik/turun sekali per request termasuk error/cancel; sampler dimulai sekali di startup, berhenti di shutdown. Untuk 1B, `tasks_waiting` kecil dan berguna untuk evaluasi antrean; tambah di tahap limiter bila belum tersedia.
+- [x] **MVP 2: tambah event START di `RequestTimingMiddleware`** (existing END di finally tetap dipakai; sertakan ID request acak yang sama di START/END). Utamakan route edit/variants/raw materials/NIES/PDF/ZIP/XLSX, gunakan nama route jika tersedia atau bucket path allowlist yang stabil jika routing belum resolved; tidak mencatat path mentah, query, payload, token, PII atau file. Jangan log start health/static rutin atau tambah volume log tanpa batas.
 - [ ] Flag sederhana agar bisa dimatikan, logging/sampler failure tidak memengaruhi request bisnis. Tidak ada DB write/HTTP request dari sampler, buffer metrik, endpoint debug, dashboard baru, atau profiling berat. Test lokal singkat: flag OFF/ON, paired start/end termasuk error, counter kembali nol, sampler hanya sekali, log aman. CI hijau lalu ajukan rollout terpisah setelah persetujuan owner; staging smoke bila tersedia, catat bila tidak.
 
 **DoD MVP:** satu baris metrik per interval dan START/END yang dapat dikorelasikan, overhead rendah, tidak ada informasi sensitif. Baseline historical + sampel produksi sesudah rollout bila memungkinkan. Profiling mendalam, detail cgroup in-app, logging tambahan, dan dashboard eksternal **ditunda** sampai terbukti diperlukan.
@@ -60,7 +67,7 @@ from anyio import to_thread
 to_thread.current_default_thread_limiter().total_tokens = 6
 ```
 
-- [ ] Gunakan konfigurasi integer positif terverifikasi, mis. `DIP_THREADPOOL_TOKENS`; bila tidak diset, pertahankan default runtime. Nilai 6 bukan hasil benchmark dan boleh disesuaikan setelah mengukur. Validasi config saat startup, log hanya jumlah token efektif. Jika berganti ke lifespan, jangan hilangkan startup yang sudah ada termasuk warmup, guard, dan quiet/access-token log filter. Pertimbangkan deklarasi AnyIO sebagai dependency langsung yang diuji di matriks repo jika app mengimpornya.
+- [x] Gunakan konfigurasi integer positif terverifikasi, mis. `DIP_THREADPOOL_TOKENS`; bila tidak diset, pertahankan default runtime. Nilai 6 bukan hasil benchmark dan boleh disesuaikan setelah mengukur. Validasi config saat startup, log hanya jumlah token efektif. Jika berganti ke lifespan, jangan hilangkan startup yang sudah ada termasuk warmup, guard, dan quiet/access-token log filter. Pertimbangkan deklarasi AnyIO sebagai dependency langsung yang diuji di matriks repo jika app mengimpornya.
 - [ ] Limiter bawaan dipakai bersama oleh Starlette/FastAPI: offload handler, dependency sinkron, operasi file/upload/background sinkron, bukan khusus varian. Di DIP, `get_current_user` memakai `@offload_blocking` sehingga sebagian besar request terautentikasi turut menunggu slot pool. Enam handler lambat dapat membuat auth/navigasi request lain ikut antre. `/health` sendiri adalah route async tanpa dependency auth, jadi tidak menunggu token secara langsung; event loop yang terblokir (misalnya render PDF sync di route async) tetap dapat memperlambatnya. Jangan menyimpulkan kesehatan aplikasi hanya dari health check. Tidak membatasi semua jenis thread atau alokasi async. Jangan menambah limiter per handler yang menyebabkan peminjaman token ganda atau deadlock; jangan menahan lock/koneksi sambil menunggu operasi lain yang membutuhkan pool.
 - [ ] Ukur total/borrowed tokens, tasks waiting, active requests, peak RAM, durasi login/navigasi/edit/variants/upload/download dan error/timeout. Gunakan workload lokal atau staging kecil yang terdiri atas beberapa GET varian bersamaan serta operasi dokumen/health. Pastikan max aktivitas blocking dibatasi, request antre selesai, cancel/unhandled error tidak menghabiskan slot, dan operasi ringan tetap responsif; tidak ada uji beban production.
 - [ ] Review satu putaran test relevan dan CI; apabila staging off, smoke lokal terisolasi dengan konfigurasi sebanding sedapatnya. Jika hasil layak, ajukan deployment terpisah; amati penggunaan normal, antrean, latency dan OOM. Bandingkan health dan respons halaman terautentikasi saat slot terisi; health yang lancar bukan bukti auth bebas antre. Bandingkan dengan observasi sebelum perubahan. Bila ram lebih rendah namun request timeout/starvation atau respons lambat, naikkan cap bertahap atau revert konfigurasi; jika perlu, rancang limiter spesifik workload berat pada fase berikut.
